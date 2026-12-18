@@ -113,4 +113,89 @@ public static class KanaKeyboardSceneSetupEditor
 
         Debug.Log("[KanaKeyboardSceneSetupEditor] かな文字盤の参照接続とUI生成を完了しました。");
     }
+
+    [MenuItem("Tools/Kalmia/TextInput/Migrate Kana Keyboard To Phase 2.7")]
+    public static void MigrateToPhase27()
+    {
+        KanaKeyboardPresenter presenter = Object.FindObjectOfType<KanaKeyboardPresenter>(true);
+        KanaRingController controller = Object.FindObjectOfType<KanaRingController>(true);
+        KanaRingLayout layout = Object.FindObjectOfType<KanaRingLayout>(true);
+        TextInputController textInput = Object.FindObjectOfType<TextInputController>(true);
+
+        if (presenter == null || controller == null)
+        {
+            EditorUtility.DisplayDialog(
+                "Phase 2.7 Migration",
+                "現在のシーンに KanaKeyboardPresenter または KanaRingController が見つかりませんでした。",
+                "OK");
+            return;
+        }
+
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Migrate Kana Keyboard To Phase 2.7");
+
+        // 1. Presenter を固定サイズモード＋入力欄下固定配置へ移行（既存の縮小設定を無効化）
+        SerializedObject presenterSo = new SerializedObject(presenter);
+        SerializedProperty allowAutoScaleProp = presenterSo.FindProperty("allowAutoScale");
+        if (allowAutoScaleProp != null) allowAutoScaleProp.boolValue = false;
+        SerializedProperty placementProp = presenterSo.FindProperty("placementMode");
+        if (placementProp != null) placementProp.enumValueIndex = (int)KanaSummonPlacementMode.FixedBelowInputField;
+        presenterSo.ApplyModifiedProperties();
+
+        // 2. Controller の手の役割分離と既存リング準拠回転設定を反映
+        SerializedObject controllerSo = new SerializedObject(controller);
+        SerializedProperty rotHandProp = controllerSo.FindProperty("rotationHand");
+        if (rotHandProp != null) rotHandProp.enumValueIndex = (int)KIS.Core.KISHand.Left;
+        SerializedProperty enableRotProp = controllerSo.FindProperty("enableRingRotation");
+        if (enableRotProp != null) enableRotProp.boolValue = true;
+        controllerSo.ApplyModifiedProperties();
+
+        // 3. 入力欄が画面中央付近(y≈0)にある場合、上部へ移動して固定サイズ文字盤の表示領域を確保
+        //    ※既存のBoxCollider（Z厚み・中心）は絶対に上書きしない
+        TMP_InputField targetField = textInput != null ? textInput.InputField : Object.FindObjectOfType<TMP_InputField>(true);
+        if (targetField != null)
+        {
+            RectTransform fieldRt = targetField.GetComponent<RectTransform>();
+            if (fieldRt != null && Mathf.Abs(fieldRt.anchoredPosition.y) < 40f)
+            {
+                Undo.RecordObject(fieldRt, "Move InputField To Top Area");
+                fieldRt.anchoredPosition = new Vector2(fieldRt.anchoredPosition.x, 192f);
+            }
+        }
+
+        // 4. TextInputApp に EditorOnly タグが付いている場合のみ Untagged へ修正（他のEditorOnlyは触らない）
+        GameObject textInputApp = GameObject.Find("TextInputApp");
+        if (textInputApp == null && presenter.transform.parent != null &&
+            presenter.transform.parent.name == "TextInputApp")
+        {
+            textInputApp = presenter.transform.parent.gameObject;
+        }
+
+        if (textInputApp != null && textInputApp.CompareTag("EditorOnly"))
+        {
+            if (EditorUtility.DisplayDialog(
+                "本番ビルド確認 (EditorOnly タグ)",
+                "TextInputApp に 'EditorOnly' タグが付いているため、本番Playerビルドから除外されます。\nTextInputApp のタグを 'Untagged' に変更しますか？（他のオブジェクトのEditorOnlyタグは変更しません）",
+                "Untagged に変更",
+                "そのまま維持"))
+            {
+                Undo.RecordObject(textInputApp, "Remove EditorOnly Tag From TextInputApp");
+                textInputApp.tag = "Untagged";
+            }
+        }
+
+        // 5. 既存のKanaRingLayout寸法を保持したままCenterControls分離を適用
+        if (layout != null)
+        {
+            layout.EnsureBuilt(controller, controller.GetRowEntries());
+            EditorUtility.SetDirty(layout);
+        }
+
+        EditorUtility.SetDirty(presenter);
+        EditorUtility.SetDirty(controller);
+        Undo.CollapseUndoOperations(undoGroup);
+
+        Debug.Log("[KanaKeyboardSceneSetupEditor] Phase 2.7 への移行を完了しました（既存ColliderのZ設定・文字盤寸法は保持済み）。");
+    }
 }

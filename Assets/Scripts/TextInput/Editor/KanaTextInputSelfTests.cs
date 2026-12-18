@@ -131,6 +131,62 @@ public static class KanaTextInputSelfTests
         rot.StopImmediately();
         Assert(!rot.HasInertia && !rot.IsDragging, "StopImmediately clears inertia and drag");
 
+        // 8. Phase 2.7: 固定サイズ配置と不足量診断
+        Rect topField = new Rect(-80f, 177f, 160f, 30f);
+        bool fitsFixed = KanaRingLayoutMath.CalculateFixedSizePlacementAroundInputField(
+            effective, topField, new Vector2(-112f, -112f), new Vector2(240f, 112f),
+            12f, 14f, out Vector2 fixedCenter, out float sw1, out float sh1);
+        Assert(fitsFixed && sw1 == 0f && sh1 == 0f, "Fixed size fits below top inputField");
+        Assert(fixedCenter.y + 112f <= topField.yMin - 13.9f, "Fixed size does not overlap top inputField");
+
+        Rect midField = new Rect(-80f, -15f, 160f, 30f);
+        bool fitsMid = KanaRingLayoutMath.CalculateFixedSizePlacementAroundInputField(
+            effective, midField, new Vector2(-112f, -112f), new Vector2(240f, 112f),
+            12f, 14f, out _, out _, out float sh2);
+        Assert(!fitsMid && sh2 > 0f, "Fixed size reports shortfall instead of auto-shrinking");
+
+        // 9. Phase 2.7: 座標ベースHitTest（回転・空白・重複・同距離・ヒステリシス・矩形）
+        List<KanaCircleHitArea> circles = new List<KanaCircleHitArea>
+        {
+            new KanaCircleHitArea(KanaHitTarget.ForRow(KanaRow.A), new Vector2(0f, 90f), 22f),
+            new KanaCircleHitArea(KanaHitTarget.ForRow(KanaRow.Ka), new Vector2(53f, 73f), 22f),
+        };
+        List<KanaRectHitArea> rects = new List<KanaRectHitArea>
+        {
+            new KanaRectHitArea(KanaHitTarget.ForAction(KanaEditAction.Close), Vector2.zero, new Vector2(28f, 28f)),
+            new KanaRectHitArea(KanaHitTarget.ForAction(KanaEditAction.Backspace), new Vector2(148f, 62f), new Vector2(28f, 20f)),
+        };
+
+        KanaHitTarget hitA = KanaKeyboardHitTester.ResolveTarget(new Vector2(2f, 88f), circles, rects, KanaHitTarget.None, 3f);
+        Assert(hitA.Kind == KanaHitTargetKind.Row && hitA.Row == KanaRow.A, "HitTest selects Row A inside circle");
+
+        KanaHitTarget hitGap = KanaKeyboardHitTester.ResolveTarget(new Vector2(26f, 81f), circles, rects, KanaHitTarget.None, 3f);
+        Assert(!hitGap.IsValid, "HitTest returns None in gap between keys");
+
+        KanaHitTarget hitHyst = KanaKeyboardHitTester.ResolveTarget(new Vector2(0f, 114f), circles, rects, hitA, 3f);
+        Assert(hitHyst.Kind == KanaHitTargetKind.Row && hitHyst.Row == KanaRow.A, "HitTest keeps previous within hysteresis");
+
+        KanaHitTarget hitEdit = KanaKeyboardHitTester.ResolveTarget(new Vector2(150f, 60f), circles, rects, KanaHitTarget.None, 3f);
+        Assert(hitEdit.Kind == KanaHitTargetKind.Action && hitEdit.Action == KanaEditAction.Backspace, "HitTest selects rectangular edit key");
+
+        // 重複時の中心距離比較と同距離ルール
+        List<KanaCircleHitArea> overlap = new List<KanaCircleHitArea>
+        {
+            new KanaCircleHitArea(KanaHitTarget.ForRow(KanaRow.A), new Vector2(0f, 0f), 25f),
+            new KanaCircleHitArea(KanaHitTarget.ForRow(KanaRow.Ka), new Vector2(20f, 0f), 25f),
+        };
+        KanaHitTarget closer = KanaKeyboardHitTester.ResolveTarget(new Vector2(12f, 0f), overlap, null, KanaHitTarget.None, 0f);
+        Assert(closer.Kind == KanaHitTargetKind.Row && closer.Row == KanaRow.Ka, "HitTest picks closer center deterministically");
+        KanaHitTarget tieNone = KanaKeyboardHitTester.ResolveTarget(new Vector2(10f, 0f), overlap, null, KanaHitTarget.None, 0f);
+        Assert(!tieNone.IsValid, "HitTest returns None on exact tie without previous");
+        KanaHitTarget tieKeep = KanaKeyboardHitTester.ResolveTarget(new Vector2(10f, 0f), overlap, null, KanaHitTarget.ForRow(KanaRow.A), 0f);
+        Assert(tieKeep.Kind == KanaHitTargetKind.Row && tieKeep.Row == KanaRow.A, "HitTest keeps previous on exact tie");
+
+        // 中心付近での回転角度飛び防止
+        rot.Reset(0f);
+        rot.BeginDrag(new Vector2(5f, 0f));
+        Assert(!rot.UpdateDrag(new Vector2(-5f, 1f), Vector2.zero, 0.016f, 1.5f, 1.2f, 12f), "Rotation ignores near-center angle jump");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");

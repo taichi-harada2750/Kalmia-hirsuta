@@ -4,8 +4,8 @@ using UnityEngine;
 using KIS.Core;
 
 /// <summary>
-/// かな文字盤の表示、カメラ実表示範囲を考慮した入力欄回避配置、
-/// セッション操作手と対象TextInputControllerの受け渡し、通常UIの排他制御を管理します。
+/// かな文字盤の表示、固定サイズでの入力欄回避配置（カメラ実表示範囲∩Canvas）、
+/// 対象TextInputControllerの受け渡し、通常UIの排他制御を管理します。
 /// このコンポーネントは keyboardRoot の外側に置き、常に有効のままにしてください。
 /// </summary>
 public class KanaKeyboardPresenter : MonoBehaviour
@@ -28,7 +28,11 @@ public class KanaKeyboardPresenter : MonoBehaviour
     [SerializeField] private Vector2 summonOffset = new Vector2(0f, -40f);
     [Tooltip("カメラ実表示領域およびCanvas境界からの余白（Canvasローカル単位）。")]
     [SerializeField] private float boundsMargin = 12f;
-    [Tooltip("文字盤全体が収まらない場合の最小縮小率。")]
+
+    [Header("Fixed Size Policy (Phase 2.7)")]
+    [Tooltip("既定OFF（固定サイズモード）。ONにした場合のみ領域不足時に自動縮小します。")]
+    [SerializeField] private bool allowAutoScale = false;
+    [Tooltip("allowAutoScale=true時の最小縮小率。固定サイズモードでは使用しません。")]
     [SerializeField] private float minAutoScale = 0.65f;
 
     private bool isShown;
@@ -37,10 +41,13 @@ public class KanaKeyboardPresenter : MonoBehaviour
     private Vector3 initialKeyboardScale = Vector3.one;
     private bool capturedInitialScale;
     private KISHand? lastSummonHand;
+    private TMP_InputField activeInputField;
 
     public bool IsShown => isShown;
+    public bool AllowAutoScale => allowAutoScale;
     public RectTransform KeyboardRect => keyboardRect;
     public KISHand? LastSummonHand => lastSummonHand;
+    public TMP_InputField ActiveInputField => activeInputField;
     public event Action OnKeyboardShown;
     public event Action<KISHand> OnKeyboardShownWithHand;
     public event Action OnKeyboardHidden;
@@ -66,6 +73,7 @@ public class KanaKeyboardPresenter : MonoBehaviour
         {
             isShown = false;
             lastSummonHand = null;
+            activeInputField = null;
             ReleaseInteractionLock();
             OnKeyboardHidden?.Invoke();
         }
@@ -97,8 +105,8 @@ public class KanaKeyboardPresenter : MonoBehaviour
     }
 
     /// <summary>
-    /// 召喚を成立させた手と対象入力欄を受け取り、入力欄を覆わずカメラ実表示領域内に収まる位置へ文字盤を表示します。
-    /// 召喚後は手の位置に追従しません。
+    /// 召喚を成立させた手と対象入力欄を受け取り、固定サイズ（既定）で入力欄を覆わず
+    /// カメラ実表示領域内に収まる位置へ文字盤を表示します。召喚後は手の位置に追従しません。
     /// </summary>
     public bool Show(
         Vector3 handPosition,
@@ -118,17 +126,14 @@ public class KanaKeyboardPresenter : MonoBehaviour
             return false;
         }
 
-        if (ringController != null)
-        {
-            if (targetTextInputController != null)
-                ringController.SetTargetTextInputController(targetTextInputController);
-            if (summonHand.HasValue)
-                ringController.SetActiveSessionHand(summonHand.Value);
-        }
+        if (ringController != null && targetTextInputController != null)
+            ringController.SetTargetTextInputController(targetTextInputController);
 
         TMP_InputField effectiveInputField = sourceInputField != null
             ? sourceInputField
             : targetTextInputController != null ? targetTextInputController.InputField : null;
+
+        activeInputField = effectiveInputField;
 
         if (!TrySetKeyboardPositionAndFit(handPosition, effectiveInputField))
         {
@@ -139,15 +144,17 @@ public class KanaKeyboardPresenter : MonoBehaviour
         UIInteractionLock.Acquire(this);
         ownsInteractionLock = UIInteractionLock.IsOwnedBy(this);
 
+        lastSummonHand = summonHand;
         SetKeyboardVisible(true);
         if (!keyboardRoot.activeInHierarchy)
         {
+            lastSummonHand = null;
+            activeInputField = null;
             ReleaseInteractionLock();
             return false;
         }
 
         isShown = true;
-        lastSummonHand = summonHand;
         OnKeyboardShown?.Invoke();
         if (summonHand.HasValue)
             OnKeyboardShownWithHand?.Invoke(summonHand.Value);
@@ -159,6 +166,8 @@ public class KanaKeyboardPresenter : MonoBehaviour
         bool wasShown = isShown;
         isShown = false;
         lastSummonHand = null;
+        activeInputField = null;
+        RestoreInitialScale();
         ReleaseInteractionLock();
         SetKeyboardVisible(false);
 
@@ -168,7 +177,6 @@ public class KanaKeyboardPresenter : MonoBehaviour
 
     /// <summary>
     /// ワールド座標を指定RectTransformのローカル2D座標へ変換します。
-    /// 文字盤の縮小・位置・Canvas種別をすべて含んだ正確な逆変換を行います。
     /// </summary>
     public bool TryWorldToRectLocal(Vector3 worldPosition, RectTransform targetRect, out Vector2 localPosition)
     {
@@ -210,7 +218,6 @@ public class KanaKeyboardPresenter : MonoBehaviour
 
     /// <summary>
     /// カメラ実表示領域とCanvas領域の共通範囲を、指定RectTransformのローカル空間Rectとして返します。
-    /// サブリング展開時の画面内クランプにも共通利用します。
     /// </summary>
     public bool TryGetVisibleBoundsInRect(RectTransform targetRect, out Rect visibleBounds)
     {
@@ -231,11 +238,26 @@ public class KanaKeyboardPresenter : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// 召喚元の入力欄矩形を指定RectTransformのローカル座標として取得します（サブリング展開時の重複回避用）。
+    /// </summary>
+    public bool TryGetActiveInputFieldBoundsInRect(RectTransform targetRect, out Rect bounds)
+    {
+        bounds = default;
+        if (activeInputField == null || targetRect == null)
+            return false;
+
+        RectTransform inputRt = activeInputField.GetComponent<RectTransform>();
+        return inputRt != null && TryGetRectBoundsInTarget(inputRt, targetRect, out bounds);
+    }
+
     private void ForceHideAndRelease()
     {
         bool wasShown = isShown;
         isShown = false;
         lastSummonHand = null;
+        activeInputField = null;
+        RestoreInitialScale();
         ReleaseInteractionLock();
 
         if (keyboardRoot != null && keyboardRoot != gameObject)
@@ -271,6 +293,12 @@ public class KanaKeyboardPresenter : MonoBehaviour
         capturedInitialScale = true;
     }
 
+    private void RestoreInitialScale()
+    {
+        if (capturedInitialScale && keyboardRect != null)
+            keyboardRect.localScale = initialKeyboardScale;
+    }
+
     private bool TrySetKeyboardPositionAndFit(Vector3 handWorldPosition, TMP_InputField inputField)
     {
         if (keyboardRect == null || targetCanvas == null)
@@ -283,57 +311,90 @@ public class KanaKeyboardPresenter : MonoBehaviour
         if (!TryGetVisibleBoundsInRect(parentRect, out Rect visibleBounds))
             return false;
 
+        // 毎回初期スケールへ戻し、過去の自動縮小率が持ち越されないようにする
+        keyboardRect.localScale = initialKeyboardScale;
+
+        // サブリング非表示時のメインリング（回転最大外接円）＋編集キーのみで必要領域を算出
         Vector2 localMin;
         Vector2 localMax;
         if (ringLayout != null)
         {
-            ringLayout.GetKeyboardLocalBounds(subRingAtCenter: false, out localMin, out localMax);
+            ringLayout.GetMainLayoutLocalBounds(out localMin, out localMax);
         }
         else
         {
-            localMin = new Vector2(-130f, -130f);
-            localMax = new Vector2(220f, 130f);
+            localMin = new Vector2(-115f, -115f);
+            localMax = new Vector2(215f, 115f);
         }
 
-        // 初期スケールが1以外の場合も二重縮小しないよう、ローカル外接矩形へ反映して判定する
         float baseScaleX = Mathf.Max(0.01f, Mathf.Abs(initialKeyboardScale.x));
         float baseScaleY = Mathf.Max(0.01f, Mathf.Abs(initialKeyboardScale.y));
         Vector2 scaledLocalMin = new Vector2(localMin.x * baseScaleX, localMin.y * baseScaleY);
         Vector2 scaledLocalMax = new Vector2(localMax.x * baseScaleX, localMax.y * baseScaleY);
 
         Vector2 fittedCenter;
-        float fittedScale;
+        float fittedScale = 1f;
 
         RectTransform inputFieldRectTransform = inputField != null ? inputField.GetComponent<RectTransform>() : null;
         if (placementMode == KanaSummonPlacementMode.FixedBelowInputField &&
             inputFieldRectTransform != null &&
             TryGetRectBoundsInTarget(inputFieldRectTransform, parentRect, out Rect inputBoundsInParent))
         {
-            KanaRingLayoutMath.CalculatePlacementAroundInputField(
-                visibleBounds,
-                inputBoundsInParent,
-                scaledLocalMin,
-                scaledLocalMax,
-                boundsMargin,
-                inputFieldGap,
-                minAutoScale,
-                out fittedCenter,
-                out fittedScale);
+            if (!allowAutoScale)
+            {
+                bool fits = KanaRingLayoutMath.CalculateFixedSizePlacementAroundInputField(
+                    visibleBounds,
+                    inputBoundsInParent,
+                    scaledLocalMin,
+                    scaledLocalMax,
+                    boundsMargin,
+                    inputFieldGap,
+                    out fittedCenter,
+                    out float shortfallW,
+                    out float shortfallH);
+
+                if (!fits)
+                {
+                    Vector2 neededSize = scaledLocalMax - scaledLocalMin;
+                    Debug.LogWarning(
+                        $"[KanaKeyboardPresenter] 固定サイズ（scale=1.0）の文字盤（必要サイズ: {neededSize.x:F1}x{neededSize.y:F1}）が、" +
+                        $"可視領域（{visibleBounds.width:F1}x{visibleBounds.height:F1}）内で入力欄を避けて収まりません" +
+                        $"（不足: W={shortfallW:F1}, H={shortfallH:F1}）。自動縮小は行いません。入力欄を上部に配置するか、Tools > Kalmia > TextInput > Migrate Kana Keyboard To Phase 2.7 を実行してください。",
+                        this);
+                }
+            }
+            else
+            {
+                KanaRingLayoutMath.CalculatePlacementAroundInputField(
+                    visibleBounds,
+                    inputBoundsInParent,
+                    scaledLocalMin,
+                    scaledLocalMax,
+                    boundsMargin,
+                    inputFieldGap,
+                    minAutoScale,
+                    out fittedCenter,
+                    out fittedScale);
+            }
         }
         else
         {
             if (!TryWorldToRectLocal(handWorldPosition, parentRect, out Vector2 handLocal))
                 return false;
 
+            float effectiveMinScale = allowAutoScale ? minAutoScale : 1f;
             KanaRingLayoutMath.FitBoundsInParent(
                 visibleBounds,
                 handLocal + summonOffset,
                 scaledLocalMin,
                 scaledLocalMax,
                 boundsMargin,
-                minAutoScale,
+                effectiveMinScale,
                 out fittedCenter,
                 out fittedScale);
+
+            if (!allowAutoScale)
+                fittedScale = 1f;
         }
 
         keyboardRect.localScale = initialKeyboardScale * fittedScale;

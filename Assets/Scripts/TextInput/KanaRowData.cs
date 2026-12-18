@@ -651,6 +651,135 @@ public static class KanaRingLayoutMath
             out bestScale);
     }
 
+    /// <summary>
+    /// 固定サイズ（scale = 1.0）のまま、入力欄を避けて有効表示領域内に収まる配置（下 → 上 → 右 → 左）を算出します。
+    /// 収まらない場合は fitsInBounds = false と不足量（shortfallWidth / shortfallHeight）を返し、勝手に縮小しません。
+    /// </summary>
+    public static bool CalculateFixedSizePlacementAroundInputField(
+        Rect visibleBounds,
+        Rect inputFieldRect,
+        Vector2 localBoundsMin,
+        Vector2 localBoundsMax,
+        float margin,
+        float inputFieldGap,
+        out Vector2 bestCenter,
+        out float shortfallWidth,
+        out float shortfallHeight)
+    {
+        float safeMargin = Mathf.Max(0f, margin);
+        float safeGap = Mathf.Max(0f, inputFieldGap);
+        float contentWidth = Mathf.Max(1f, localBoundsMax.x - localBoundsMin.x);
+        float contentHeight = Mathf.Max(1f, localBoundsMax.y - localBoundsMin.y);
+        float localCenterOffsetX = (localBoundsMin.x + localBoundsMax.x) * 0.5f;
+        float localCenterOffsetY = (localBoundsMin.y + localBoundsMax.y) * 0.5f;
+
+        Rect[] candidateRegions =
+        {
+            RectFromMinMax(
+                visibleBounds.xMin + safeMargin,
+                visibleBounds.yMin + safeMargin,
+                visibleBounds.xMax - safeMargin,
+                inputFieldRect.yMin - safeGap),
+            RectFromMinMax(
+                visibleBounds.xMin + safeMargin,
+                inputFieldRect.yMax + safeGap,
+                visibleBounds.xMax - safeMargin,
+                visibleBounds.yMax - safeMargin),
+            RectFromMinMax(
+                inputFieldRect.xMax + safeGap,
+                visibleBounds.yMin + safeMargin,
+                visibleBounds.xMax - safeMargin,
+                visibleBounds.yMax - safeMargin),
+            RectFromMinMax(
+                visibleBounds.xMin + safeMargin,
+                visibleBounds.yMin + safeMargin,
+                inputFieldRect.xMin - safeGap,
+                visibleBounds.yMax - safeMargin)
+        };
+
+        float inputCenterX = (inputFieldRect.xMin + inputFieldRect.xMax) * 0.5f;
+        float inputCenterY = (inputFieldRect.yMin + inputFieldRect.yMax) * 0.5f;
+
+        int fallbackRegionIdx = 0;
+        float minDeficitArea = float.MaxValue;
+        float bestShortW = 0f;
+        float bestShortH = 0f;
+
+        for (int i = 0; i < candidateRegions.Length; i++)
+        {
+            Rect region = candidateRegions[i];
+            float sw = Mathf.Max(0f, contentWidth - region.width);
+            float sh = Mathf.Max(0f, contentHeight - region.height);
+
+            if (sw <= 0.01f && sh <= 0.01f)
+            {
+                Vector2 desiredCenter = ComputeDesiredCenterForRegion(
+                    i, region, inputCenterX, inputCenterY,
+                    localBoundsMin, localBoundsMax, localCenterOffsetX, localCenterOffsetY);
+
+                float minCenterX = region.xMin - localBoundsMin.x;
+                float maxCenterX = region.xMax - localBoundsMax.x;
+                float minCenterY = region.yMin - localBoundsMin.y;
+                float maxCenterY = region.yMax - localBoundsMax.y;
+
+                bestCenter = new Vector2(
+                    Mathf.Clamp(desiredCenter.x, minCenterX, maxCenterX),
+                    Mathf.Clamp(desiredCenter.y, minCenterY, maxCenterY));
+                shortfallWidth = 0f;
+                shortfallHeight = 0f;
+                return true;
+            }
+
+            float deficit = sw + sh;
+            if (deficit < minDeficitArea)
+            {
+                minDeficitArea = deficit;
+                fallbackRegionIdx = i;
+                bestShortW = sw;
+                bestShortH = sh;
+            }
+        }
+
+        // どの方向にも固定サイズでは収まらない場合：縮小せず、最も不足が少ない領域基準で可視領域内へクランプして警告情報を返す
+        Rect bestRegion = candidateRegions[fallbackRegionIdx];
+        Vector2 fallbackDesired = ComputeDesiredCenterForRegion(
+            fallbackRegionIdx, bestRegion, inputCenterX, inputCenterY,
+            localBoundsMin, localBoundsMax, localCenterOffsetX, localCenterOffsetY);
+
+        FitBoundsInParent(
+            visibleBounds,
+            fallbackDesired,
+            localBoundsMin,
+            localBoundsMax,
+            safeMargin,
+            1f,
+            out bestCenter,
+            out _);
+
+        shortfallWidth = bestShortW;
+        shortfallHeight = bestShortH;
+        return false;
+    }
+
+    private static Vector2 ComputeDesiredCenterForRegion(
+        int regionIndex,
+        Rect region,
+        float inputCenterX,
+        float inputCenterY,
+        Vector2 localBoundsMin,
+        Vector2 localBoundsMax,
+        float localCenterOffsetX,
+        float localCenterOffsetY)
+    {
+        if (regionIndex == 0) // Below
+            return new Vector2(inputCenterX - localCenterOffsetX, region.yMax - localBoundsMax.y);
+        if (regionIndex == 1) // Above
+            return new Vector2(inputCenterX - localCenterOffsetX, region.yMin - localBoundsMin.y);
+        if (regionIndex == 2) // Right
+            return new Vector2(region.xMin - localBoundsMin.x, inputCenterY - localCenterOffsetY);
+        return new Vector2(region.xMax - localBoundsMax.x, inputCenterY - localCenterOffsetY);
+    }
+
     private static Rect RectFromMinMax(float xMin, float yMin, float xMax, float yMax)
     {
         return new Rect(xMin, yMin, Mathf.Max(0f, xMax - xMin), Mathf.Max(0f, yMax - yMin));

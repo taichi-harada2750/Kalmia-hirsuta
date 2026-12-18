@@ -355,16 +355,14 @@ public class KanaRingLayout : MonoBehaviour
     }
 
     /// <summary>
-    /// メインリング・サブリング・編集キー群をすべて含むローカル外接矩形を算出します。
+    /// サブリング非表示時のメインリング（回転時の最大外接円を含む）と編集キー群のローカル外接矩形を算出します。
+    /// 固定サイズ配置の領域評価に使用します。
     /// </summary>
-    public void GetKeyboardLocalBounds(bool subRingAtCenter, out Vector2 min, out Vector2 max)
+    public void GetMainLayoutLocalBounds(out Vector2 min, out Vector2 max)
     {
         float mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
-        float subExtent = subRingAtCenter
-            ? (subRingRadius + candidateKeyDiameter * 0.5f)
-            : (mainRingRadius + subRingRadius * 0.55f + candidateKeyDiameter * 0.5f);
-
-        float ringExtent = Mathf.Max(mainExtent, subExtent);
+        float closeExtent = closeKeyDiameter * 0.5f;
+        float ringExtent = Mathf.Max(mainExtent, closeExtent);
         min = new Vector2(-ringExtent, -ringExtent);
         max = new Vector2(ringExtent, ringExtent);
 
@@ -382,6 +380,22 @@ public class KanaRingLayout : MonoBehaviour
         min.y = Mathf.Min(min.y, editMinY);
         max.x = Mathf.Max(max.x, editMaxX);
         max.y = Mathf.Max(max.y, editMaxY);
+    }
+
+    /// <summary>
+    /// メインリング・サブリング・編集キー群をすべて含むローカル外接矩形を算出します。
+    /// </summary>
+    public void GetKeyboardLocalBounds(bool subRingAtCenter, out Vector2 min, out Vector2 max)
+    {
+        GetMainLayoutLocalBounds(out min, out max);
+        float subExtent = subRingAtCenter
+            ? (subRingRadius + candidateKeyDiameter * 0.5f)
+            : (mainRingRadius + subRingRadius * 0.55f + candidateKeyDiameter * 0.5f);
+
+        min.x = Mathf.Min(min.x, -subExtent);
+        min.y = Mathf.Min(min.y, -subExtent);
+        max.x = Mathf.Max(max.x, subExtent);
+        max.y = Mathf.Max(max.y, subExtent);
     }
 
     public float GetSubRingHalfExtent()
