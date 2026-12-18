@@ -151,25 +151,6 @@ public class KanaRowTrigger : MonoBehaviour
 
     public static bool TryGetHandFromCollider(Collider other, out KISHand hand)
     {
-        if (other != null && other.name.Contains("Right"))
-        {
-            hand = KISHand.Right;
-            return true;
-        }
-
-        if (other != null && other.name.Contains("Left"))
-        {
-            hand = KISHand.Left;
-            return true;
-        }
-
-        if (other != null && other.name.Contains("Mouse"))
-        {
-            hand = KISHand.Mouse;
-            return true;
-        }
-
-        hand = default;
-        return false;
+        return KanaHandIdentifier.TryGetHand(other, out hand);
     }
 }

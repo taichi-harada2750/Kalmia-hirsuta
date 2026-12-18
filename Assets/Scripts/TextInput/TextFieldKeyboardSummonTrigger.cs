@@ -6,7 +6,7 @@ using KIS.Output;
 
 /// <summary>
 /// TMP_InputField上で、既存KISのHoldイベントを受けてかな文字盤を召喚します。
-/// 長押し時間の計測や判定は行いません。
+/// 既定では右手・左手いずれでも召喚でき、召喚を成立させた手をセッション操作手として渡します。
 /// </summary>
 [RequireComponent(typeof(Collider))]
 public class TextFieldKeyboardSummonTrigger : MonoBehaviour
@@ -18,13 +18,19 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
 
     [Header("KIS")]
     [SerializeField] private UnityUIOutputAdapter kisAdapter;
+    [Tooltip("AnyHandSessionLock: 右手・左手いずれでも召喚可能。FixedHand: 下のsummonHandのみ許可。")]
+    [SerializeField] private KanaHandSelectionMode handSelectionMode = KanaHandSelectionMode.AnyHandSessionLock;
     [SerializeField] private KISHand summonHand = KISHand.Right;
 
     [Header("Kana Keyboard")]
     [SerializeField] private KanaKeyboardPresenter keyboardPresenter;
 
-    private readonly HashSet<int> hoveringPointerIds = new HashSet<int>();
-    private bool summonAttemptedDuringCurrentGrab;
+    [Header("Diagnostics")]
+    [Tooltip("ONにすると召喚判定やホバー認識のイベント診断ログを出力します（既定OFF）。")]
+    [SerializeField] private bool enableDiagnosticLogs = false;
+
+    private readonly Dictionary<int, KISHand> hoveringPointers = new Dictionary<int, KISHand>();
+    private readonly HashSet<KISHand> summonAttemptedDuringCurrentGrab = new HashSet<KISHand>();
     private bool subscribed;
     private bool configurationWarningShown;
 
@@ -61,8 +67,8 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
         }
 
         subscribed = false;
-        hoveringPointerIds.Clear();
-        summonAttemptedDuringCurrentGrab = false;
+        hoveringPointers.Clear();
+        summonAttemptedDuringCurrentGrab.Clear();
         UIInteractionLock.OnLockStateChanged -= HandleLockStateChanged;
     }
 
@@ -78,27 +84,52 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
 
     private void OnTriggerExit(Collider other)
     {
-        if (IsSummonPointer(other))
-            hoveringPointerIds.Remove(other.GetInstanceID());
+        if (other != null && hoveringPointers.Remove(other.GetInstanceID()) && enableDiagnosticLogs)
+        {
+            Debug.Log($"[TextFieldSummon] HoverExit: {other.name}", this);
+        }
     }
 
     private void HandleGrab(HandData data)
     {
-        if (data.hand == summonHand)
-            summonAttemptedDuringCurrentGrab = false;
+        if (IsAllowedHand(data.hand))
+            summonAttemptedDuringCurrentGrab.Remove(data.hand);
     }
 
     private void HandleHold(HandData data)
     {
-        if (data.hand != summonHand || !data.isTracked || summonAttemptedDuringCurrentGrab)
+        if (!IsAllowedHand(data.hand))
+        {
+            LogDiag($"Hold ignored (hand={data.hand}, mode={handSelectionMode}, fixed={summonHand})");
+            return;
+        }
+
+        if (!data.isTracked)
+        {
+            LogDiag($"Hold ignored (untracked, hand={data.hand})");
+            return;
+        }
+
+        if (summonAttemptedDuringCurrentGrab.Contains(data.hand))
             return;
 
-        // HoldイベントはKISがGrabごとに一度だけ送るが、ここでも同一Grabの再召喚を防ぐ。
-        summonAttemptedDuringCurrentGrab = true;
+        summonAttemptedDuringCurrentGrab.Add(data.hand);
 
-        if (UIInteractionLock.IsLocked || !IsInputReady() ||
-            !IsPhysicallyHoveringSummonPointer())
+        if (UIInteractionLock.IsLocked)
         {
+            LogDiag($"Hold ignored (UIInteractionLock is locked, hand={data.hand})");
+            return;
+        }
+
+        if (!IsInputReady())
+        {
+            LogDiag($"Hold ignored (inputField not ready, hand={data.hand})");
+            return;
+        }
+
+        if (!IsPhysicallyHoveringHand(data.hand))
+        {
+            LogDiag($"Hold ignored (hand={data.hand} not hovering inputField collider)");
             return;
         }
 
@@ -111,19 +142,19 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
         if (textInputController != null && inputField != null && textInputController.InputField != inputField)
             textInputController.SetInputField(inputField);
 
-        keyboardPresenter.Show(data.position, textInputController);
+        LogDiag($"Summon triggered by hand={data.hand} at worldPos={data.position}");
+        keyboardPresenter.Show(data.position, textInputController, data.hand, inputField);
     }
 
     private void HandleRelease(HandData data)
     {
-        if (data.hand == summonHand)
-            summonAttemptedDuringCurrentGrab = false;
+        summonAttemptedDuringCurrentGrab.Remove(data.hand);
     }
 
     private void HandleLockStateChanged(bool locked)
     {
         if (locked)
-            hoveringPointerIds.Clear();
+            hoveringPointers.Clear();
     }
 
     private void ResolveReferences()
@@ -140,8 +171,22 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
 
     private void TrackPointerEnter(Collider other)
     {
-        if (!UIInteractionLock.IsLocked && IsSummonPointer(other))
-            hoveringPointerIds.Add(other.GetInstanceID());
+        if (UIInteractionLock.IsLocked || !KanaHandIdentifier.TryGetHand(other, out KISHand hand))
+            return;
+
+        if (!IsAllowedHand(hand))
+            return;
+
+        int id = other.GetInstanceID();
+        bool added = !hoveringPointers.ContainsKey(id);
+        hoveringPointers[id] = hand;
+        if (added)
+            LogDiag($"HoverEnter: collider={other.name}, resolvedHand={hand}");
+    }
+
+    private bool IsAllowedHand(KISHand hand)
+    {
+        return handSelectionMode == KanaHandSelectionMode.AnyHandSessionLock || hand == summonHand;
     }
 
     private bool IsInputReady()
@@ -155,10 +200,13 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
         return inputField.isActiveAndEnabled && inputField.interactable;
     }
 
-    private bool IsPhysicallyHoveringSummonPointer()
+    private bool IsPhysicallyHoveringHand(KISHand targetHand)
     {
-        if (hoveringPointerIds.Count > 0)
-            return true;
+        foreach (KISHand hoveringHand in hoveringPointers.Values)
+        {
+            if (hoveringHand == targetHand)
+                return true;
+        }
 
         Collider trigger = GetComponent<Collider>();
         if (trigger == null)
@@ -168,29 +216,17 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
             trigger.bounds.center, trigger.bounds.extents, trigger.transform.rotation);
         foreach (Collider overlap in overlaps)
         {
-            if (IsSummonPointer(overlap))
+            if (KanaHandIdentifier.TryGetHand(overlap, out KISHand hand) && hand == targetHand)
                 return true;
         }
 
         return false;
     }
 
-    private bool IsSummonPointer(Collider other)
+    private void LogDiag(string message)
     {
-        if (other == null)
-            return false;
-
-        switch (summonHand)
-        {
-            case KISHand.Right:
-                return other.name.Contains("Right");
-            case KISHand.Left:
-                return other.name.Contains("Left");
-            case KISHand.Mouse:
-                return other.name.Contains("Mouse");
-            default:
-                return false;
-        }
+        if (enableDiagnosticLogs)
+            Debug.Log($"[TextFieldSummon] {message}", this);
     }
 
     private void WarnConfiguration()

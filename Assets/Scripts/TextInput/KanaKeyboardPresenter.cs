@@ -1,9 +1,11 @@
 using System;
+using TMPro;
 using UnityEngine;
+using KIS.Core;
 
 /// <summary>
-/// かな文字盤の表示、Canvas座標への配置（画面端クランプ・自動縮小）、
-/// 対象TextInputControllerの受け渡し、通常UIの排他制御を管理します。
+/// かな文字盤の表示、カメラ実表示範囲を考慮した入力欄回避配置、
+/// セッション操作手と対象TextInputControllerの受け渡し、通常UIの排他制御を管理します。
 /// このコンポーネントは keyboardRoot の外側に置き、常に有効のままにしてください。
 /// </summary>
 public class KanaKeyboardPresenter : MonoBehaviour
@@ -14,26 +16,33 @@ public class KanaKeyboardPresenter : MonoBehaviour
     [SerializeField] private KanaRingLayout ringLayout;
     [SerializeField] private KanaRingController ringController;
 
-    [Header("Canvas Positioning")]
+    [Header("Canvas & Camera Positioning")]
     [SerializeField] private Canvas targetCanvas;
-    [Tooltip("手カーソルのワールド座標をスクリーン座標へ変換するカメラ。未指定時はCanvasのWorld Camera、次にCamera.mainを使います。")]
+    [Tooltip("カメラ実表示領域と手カーソル座標の変換に使うカメラ。未指定時はCanvas.worldCamera、次にCamera.mainを使います。")]
     [SerializeField] private Camera sourceCamera;
-    [Tooltip("Canvasローカル座標での表示オフセット。")]
+    [Tooltip("FixedBelowInputField: 入力欄の下（空きがない場合は上/左右）に固定配置。NearHandPosition: 手位置基準配置。")]
+    [SerializeField] private KanaSummonPlacementMode placementMode = KanaSummonPlacementMode.FixedBelowInputField;
+    [Tooltip("入力欄と文字盤の間に確保する余白（Canvasローカル単位）。")]
+    [SerializeField] private float inputFieldGap = 14f;
+    [Tooltip("NearHandPositionモード時のCanvasローカル座標オフセット。")]
     [SerializeField] private Vector2 summonOffset = new Vector2(0f, -40f);
-    [Tooltip("親RectTransform境界からの余白（Canvasローカル単位）。")]
+    [Tooltip("カメラ実表示領域およびCanvas境界からの余白（Canvasローカル単位）。")]
     [SerializeField] private float boundsMargin = 12f;
-    [Tooltip("文字盤全体が親RectTransformに収まらない場合の最小縮小率。")]
-    [SerializeField] private float minAutoScale = 0.55f;
+    [Tooltip("文字盤全体が収まらない場合の最小縮小率。")]
+    [SerializeField] private float minAutoScale = 0.65f;
 
     private bool isShown;
     private bool ownsInteractionLock;
     private bool configurationWarningShown;
     private Vector3 initialKeyboardScale = Vector3.one;
     private bool capturedInitialScale;
+    private KISHand? lastSummonHand;
 
     public bool IsShown => isShown;
     public RectTransform KeyboardRect => keyboardRect;
+    public KISHand? LastSummonHand => lastSummonHand;
     public event Action OnKeyboardShown;
+    public event Action<KISHand> OnKeyboardShownWithHand;
     public event Action OnKeyboardHidden;
 
     private void Awake()
@@ -53,10 +62,10 @@ public class KanaKeyboardPresenter : MonoBehaviour
 
     private void Update()
     {
-        // 外部のSetActive(false)や親の非表示でも、次フレームまでに必ず自分のロックを解放する。
         if (isShown && (keyboardRoot == null || !keyboardRoot.activeInHierarchy))
         {
             isShown = false;
+            lastSummonHand = null;
             ReleaseInteractionLock();
             OnKeyboardHidden?.Invoke();
         }
@@ -77,19 +86,25 @@ public class KanaKeyboardPresenter : MonoBehaviour
         ReleaseInteractionLock();
     }
 
-    /// <summary>
-    /// 既存呼び出し互換のオーバーロード。
-    /// </summary>
     public bool Show(Vector3 handPosition)
     {
-        return Show(handPosition, null);
+        return Show(handPosition, null, null, null);
+    }
+
+    public bool Show(Vector3 handPosition, TextInputController targetTextInputController)
+    {
+        return Show(handPosition, targetTextInputController, null, targetTextInputController != null ? targetTextInputController.InputField : null);
     }
 
     /// <summary>
-    /// 指定された手カーソルのワールド座標を基準に文字盤を表示し、対象TextInputControllerを紐付けます。
+    /// 召喚を成立させた手と対象入力欄を受け取り、入力欄を覆わずカメラ実表示領域内に収まる位置へ文字盤を表示します。
     /// 召喚後は手の位置に追従しません。
     /// </summary>
-    public bool Show(Vector3 handPosition, TextInputController targetTextInputController)
+    public bool Show(
+        Vector3 handPosition,
+        TextInputController targetTextInputController,
+        KISHand? summonHand,
+        TMP_InputField sourceInputField = null)
     {
         if (isShown)
             return false;
@@ -103,10 +118,19 @@ public class KanaKeyboardPresenter : MonoBehaviour
             return false;
         }
 
-        if (ringController != null && targetTextInputController != null)
-            ringController.SetTargetTextInputController(targetTextInputController);
+        if (ringController != null)
+        {
+            if (targetTextInputController != null)
+                ringController.SetTargetTextInputController(targetTextInputController);
+            if (summonHand.HasValue)
+                ringController.SetActiveSessionHand(summonHand.Value);
+        }
 
-        if (!TrySetKeyboardPositionAndFit(handPosition))
+        TMP_InputField effectiveInputField = sourceInputField != null
+            ? sourceInputField
+            : targetTextInputController != null ? targetTextInputController.InputField : null;
+
+        if (!TrySetKeyboardPositionAndFit(handPosition, effectiveInputField))
         {
             WarnConfiguration();
             return false;
@@ -123,17 +147,18 @@ public class KanaKeyboardPresenter : MonoBehaviour
         }
 
         isShown = true;
+        lastSummonHand = summonHand;
         OnKeyboardShown?.Invoke();
+        if (summonHand.HasValue)
+            OnKeyboardShownWithHand?.Invoke(summonHand.Value);
         return true;
     }
 
-    /// <summary>
-    /// Closeボタンや外部の終了処理から呼び出す、冪等な終了処理です。
-    /// </summary>
     public void Hide()
     {
         bool wasShown = isShown;
         isShown = false;
+        lastSummonHand = null;
         ReleaseInteractionLock();
         SetKeyboardVisible(false);
 
@@ -142,23 +167,67 @@ public class KanaKeyboardPresenter : MonoBehaviour
     }
 
     /// <summary>
-    /// ワールド座標を keyboardRect のローカル2D座標へ変換します。
-    /// 表示候補の座標系とフリック判定の座標系を一致させるために使用します。
+    /// ワールド座標を指定RectTransformのローカル2D座標へ変換します。
+    /// 文字盤の縮小・位置・Canvas種別をすべて含んだ正確な逆変換を行います。
     /// </summary>
-    public bool TryWorldToKeyboardLocal(Vector3 worldPosition, out Vector2 localPosition)
+    public bool TryWorldToRectLocal(Vector3 worldPosition, RectTransform targetRect, out Vector2 localPosition)
     {
         ResolveReferences();
-        if (keyboardRect == null)
+        if (targetRect == null)
         {
             localPosition = Vector2.zero;
             return false;
         }
 
-        if (targetCanvas != null && TryWorldToRectLocal(worldPosition, keyboardRect, out localPosition))
+        if (targetCanvas == null || targetCanvas.renderMode == RenderMode.WorldSpace)
+        {
+            Vector3 inv = targetRect.InverseTransformPoint(worldPosition);
+            localPosition = new Vector2(inv.x, inv.y);
             return true;
+        }
 
-        Vector3 inv = keyboardRect.InverseTransformPoint(worldPosition);
-        localPosition = new Vector2(inv.x, inv.y);
+        Camera worldToScreenCamera = GetEffectiveCamera();
+        if (worldToScreenCamera == null)
+        {
+            localPosition = Vector2.zero;
+            return false;
+        }
+
+        Vector2 screenPosition = worldToScreenCamera.WorldToScreenPoint(worldPosition);
+        Camera canvasEventCamera = targetCanvas.renderMode == RenderMode.ScreenSpaceOverlay
+            ? null
+            : targetCanvas.worldCamera != null ? targetCanvas.worldCamera : worldToScreenCamera;
+
+        return RectTransformUtility.ScreenPointToLocalPointInRectangle(
+            targetRect, screenPosition, canvasEventCamera, out localPosition);
+    }
+
+    public bool TryWorldToKeyboardLocal(Vector3 worldPosition, out Vector2 localPosition)
+    {
+        ResolveReferences();
+        return TryWorldToRectLocal(worldPosition, keyboardRect, out localPosition);
+    }
+
+    /// <summary>
+    /// カメラ実表示領域とCanvas領域の共通範囲を、指定RectTransformのローカル空間Rectとして返します。
+    /// サブリング展開時の画面内クランプにも共通利用します。
+    /// </summary>
+    public bool TryGetVisibleBoundsInRect(RectTransform targetRect, out Rect visibleBounds)
+    {
+        ResolveReferences();
+        visibleBounds = default;
+        if (targetRect == null)
+            return false;
+
+        Rect canvasBoundsInTarget = GetCanvasBoundsInTarget(targetRect);
+        if (TryGetCameraVisibleBoundsInTarget(targetRect, out Rect cameraBoundsInTarget))
+        {
+            visibleBounds = KanaRingLayoutMath.IntersectRects(
+                canvasBoundsInTarget, cameraBoundsInTarget, cameraBoundsInTarget);
+            return true;
+        }
+
+        visibleBounds = canvasBoundsInTarget;
         return true;
     }
 
@@ -166,6 +235,7 @@ public class KanaKeyboardPresenter : MonoBehaviour
     {
         bool wasShown = isShown;
         isShown = false;
+        lastSummonHand = null;
         ReleaseInteractionLock();
 
         if (keyboardRoot != null && keyboardRoot != gameObject)
@@ -201,7 +271,7 @@ public class KanaKeyboardPresenter : MonoBehaviour
         capturedInitialScale = true;
     }
 
-    private bool TrySetKeyboardPositionAndFit(Vector3 handWorldPosition)
+    private bool TrySetKeyboardPositionAndFit(Vector3 handWorldPosition, TMP_InputField inputField)
     {
         if (keyboardRect == null || targetCanvas == null)
             return false;
@@ -210,98 +280,157 @@ public class KanaKeyboardPresenter : MonoBehaviour
         if (parentRect == null)
             return false;
 
-        if (!TryWorldToRectLocal(handWorldPosition, parentRect, out Vector2 localPosition))
+        if (!TryGetVisibleBoundsInRect(parentRect, out Rect visibleBounds))
             return false;
 
-        Vector2 desiredPos = localPosition + summonOffset;
-
-        // 親RectTransformの境界に文字盤全体（リング＋サブリング＋編集ボタン）を収める
-        Rect clampBounds = GetEffectiveClampBounds(parentRect);
         Vector2 localMin;
         Vector2 localMax;
-
         if (ringLayout != null)
         {
-            bool subAtCenter = ringController == null || ringController.SubRingAtCenter;
-            ringLayout.GetKeyboardLocalBounds(subAtCenter, out localMin, out localMax);
+            ringLayout.GetKeyboardLocalBounds(subRingAtCenter: false, out localMin, out localMax);
         }
         else
         {
-            localMin = new Vector2(-150f, -150f);
-            localMax = new Vector2(220f, 150f);
+            localMin = new Vector2(-130f, -130f);
+            localMax = new Vector2(220f, 130f);
         }
 
-        KanaRingLayoutMath.FitBoundsInParent(
-            clampBounds,
-            desiredPos,
-            localMin,
-            localMax,
-            boundsMargin,
-            minAutoScale,
-            out Vector2 fittedCenter,
-            out float fittedScale);
+        // 初期スケールが1以外の場合も二重縮小しないよう、ローカル外接矩形へ反映して判定する
+        float baseScaleX = Mathf.Max(0.01f, Mathf.Abs(initialKeyboardScale.x));
+        float baseScaleY = Mathf.Max(0.01f, Mathf.Abs(initialKeyboardScale.y));
+        Vector2 scaledLocalMin = new Vector2(localMin.x * baseScaleX, localMin.y * baseScaleY);
+        Vector2 scaledLocalMax = new Vector2(localMax.x * baseScaleX, localMax.y * baseScaleY);
+
+        Vector2 fittedCenter;
+        float fittedScale;
+
+        RectTransform inputFieldRectTransform = inputField != null ? inputField.GetComponent<RectTransform>() : null;
+        if (placementMode == KanaSummonPlacementMode.FixedBelowInputField &&
+            inputFieldRectTransform != null &&
+            TryGetRectBoundsInTarget(inputFieldRectTransform, parentRect, out Rect inputBoundsInParent))
+        {
+            KanaRingLayoutMath.CalculatePlacementAroundInputField(
+                visibleBounds,
+                inputBoundsInParent,
+                scaledLocalMin,
+                scaledLocalMax,
+                boundsMargin,
+                inputFieldGap,
+                minAutoScale,
+                out fittedCenter,
+                out fittedScale);
+        }
+        else
+        {
+            if (!TryWorldToRectLocal(handWorldPosition, parentRect, out Vector2 handLocal))
+                return false;
+
+            KanaRingLayoutMath.FitBoundsInParent(
+                visibleBounds,
+                handLocal + summonOffset,
+                scaledLocalMin,
+                scaledLocalMax,
+                boundsMargin,
+                minAutoScale,
+                out fittedCenter,
+                out fittedScale);
+        }
 
         keyboardRect.localScale = initialKeyboardScale * fittedScale;
         keyboardRect.anchoredPosition = fittedCenter;
         return true;
     }
 
-    private Rect GetEffectiveClampBounds(RectTransform parentRect)
+    private Rect GetCanvasBoundsInTarget(RectTransform targetRect)
     {
-        // 親RectTransformのサイズが極小（100x100のダミー親など）の場合はCanvasのRectを使用する
-        Rect rect = parentRect.rect;
         if (targetCanvas != null)
         {
             RectTransform canvasRect = targetCanvas.transform as RectTransform;
-            if (canvasRect != null && (rect.width < 200f || rect.height < 200f))
+            if (canvasRect != null && TryGetRectBoundsInTarget(canvasRect, targetRect, out Rect rect))
+                return rect;
+        }
+
+        return targetRect.rect;
+    }
+
+    private bool TryGetCameraVisibleBoundsInTarget(RectTransform targetRect, out Rect bounds)
+    {
+        bounds = default;
+        Camera cam = GetEffectiveCamera();
+        if (cam == null || targetRect == null)
+            return false;
+
+        Plane targetPlane = new Plane(targetRect.forward, targetRect.position);
+        Vector2[] viewCorners =
+        {
+            new Vector2(0f, 0f),
+            new Vector2(1f, 0f),
+            new Vector2(1f, 1f),
+            new Vector2(0f, 1f)
+        };
+
+        float minX = float.MaxValue;
+        float minY = float.MaxValue;
+        float maxX = float.MinValue;
+        float maxY = float.MinValue;
+        int validHits = 0;
+
+        for (int i = 0; i < viewCorners.Length; i++)
+        {
+            Ray ray = cam.ViewportPointToRay(new Vector3(viewCorners[i].x, viewCorners[i].y, 0f));
+            if (targetPlane.Raycast(ray, out float enter))
             {
-                // parentRectのローカル空間におけるCanvasの矩形に変換
-                Vector3[] corners = new Vector3[4];
-                canvasRect.GetWorldCorners(corners);
-                Vector3 bl = parentRect.InverseTransformPoint(corners[0]);
-                Vector3 tr = parentRect.InverseTransformPoint(corners[2]);
-                return Rect.MinMaxRect(
-                    Mathf.Min(bl.x, tr.x),
-                    Mathf.Min(bl.y, tr.y),
-                    Mathf.Max(bl.x, tr.x),
-                    Mathf.Max(bl.y, tr.y));
+                Vector3 worldHit = ray.GetPoint(enter);
+                Vector3 localHit = targetRect.InverseTransformPoint(worldHit);
+                minX = Mathf.Min(minX, localHit.x);
+                minY = Mathf.Min(minY, localHit.y);
+                maxX = Mathf.Max(maxX, localHit.x);
+                maxY = Mathf.Max(maxY, localHit.y);
+                validHits++;
             }
         }
 
-        return rect;
+        if (validHits < 4 || maxX <= minX || maxY <= minY)
+            return false;
+
+        bounds = Rect.MinMaxRect(minX, minY, maxX, maxY);
+        return true;
     }
 
-    private bool TryWorldToRectLocal(Vector3 worldPosition, RectTransform targetRect, out Vector2 localPosition)
+    private static bool TryGetRectBoundsInTarget(RectTransform source, RectTransform target, out Rect bounds)
     {
-        if (targetCanvas == null || targetRect == null)
-        {
-            localPosition = Vector2.zero;
+        bounds = default;
+        if (source == null || target == null)
             return false;
-        }
 
-        if (targetCanvas.renderMode == RenderMode.WorldSpace)
+        Vector3[] corners = new Vector3[4];
+        source.GetWorldCorners(corners);
+
+        float minX = float.MaxValue;
+        float minY = float.MaxValue;
+        float maxX = float.MinValue;
+        float maxY = float.MinValue;
+
+        for (int i = 0; i < 4; i++)
         {
-            Vector3 inv = targetRect.InverseTransformPoint(worldPosition);
-            localPosition = new Vector2(inv.x, inv.y);
-            return true;
+            Vector3 local = target.InverseTransformPoint(corners[i]);
+            minX = Mathf.Min(minX, local.x);
+            minY = Mathf.Min(minY, local.y);
+            maxX = Mathf.Max(maxX, local.x);
+            maxY = Mathf.Max(maxY, local.y);
         }
 
-        Camera worldToScreenCamera = sourceCamera != null
-            ? sourceCamera
-            : targetCanvas.worldCamera != null ? targetCanvas.worldCamera : Camera.main;
-        if (worldToScreenCamera == null)
-        {
-            localPosition = Vector2.zero;
-            return false;
-        }
+        bounds = Rect.MinMaxRect(minX, minY, maxX, maxY);
+        return true;
+    }
 
-        Vector2 screenPosition = worldToScreenCamera.WorldToScreenPoint(worldPosition);
-        Camera canvasEventCamera = targetCanvas.renderMode == RenderMode.ScreenSpaceOverlay
-            ? null
-            : targetCanvas.worldCamera != null ? targetCanvas.worldCamera : worldToScreenCamera;
-
-        return RectTransformUtility.ScreenPointToLocalPointInRectangle(
-            targetRect, screenPosition, canvasEventCamera, out localPosition);
+    private Camera GetEffectiveCamera()
+    {
+        if (sourceCamera != null)
+            return sourceCamera;
+        if (targetCanvas != null && targetCanvas.worldCamera != null)
+            return targetCanvas.worldCamera;
+        return Camera.main;
     }
 
     private void SetKeyboardVisible(bool visible)
@@ -325,6 +454,6 @@ public class KanaKeyboardPresenter : MonoBehaviour
             return;
 
         configurationWarningShown = true;
-        Debug.LogWarning("[KanaKeyboardPresenter] keyboardRoot、RectTransform、Canvas、または手カーソル変換用Cameraの参照が不足しています。", this);
+        Debug.LogWarning("[KanaKeyboardPresenter] keyboardRoot、RectTransform、Canvas、またはカメラの参照が不足しています。", this);
     }
 }

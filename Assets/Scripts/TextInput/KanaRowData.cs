@@ -20,6 +20,28 @@ public enum KanaRow
 }
 
 /// <summary>
+/// 操作手の選択モードです。
+/// </summary>
+public enum KanaHandSelectionMode
+{
+    /// <summary>右手・左手・マウスいずれでも召喚でき、召喚した手をそのセッションの操作手としてロックします。</summary>
+    AnyHandSessionLock = 0,
+    /// <summary>Inspectorで指定した片手（inputHand / summonHand）のみを受け付けます。</summary>
+    FixedHand = 1
+}
+
+/// <summary>
+/// 文字盤の召喚配置方式です。
+/// </summary>
+public enum KanaSummonPlacementMode
+{
+    /// <summary>入力欄の下（空きがない場合は上/右/左）に固定配置します（既定）。</summary>
+    FixedBelowInputField = 0,
+    /// <summary>召喚時の手位置を基準に配置します（画面内クランプ付き）。</summary>
+    NearHandPosition = 1
+}
+
+/// <summary>
 /// サブリングの5方向（中央＋斜め4方向）を表します。
 /// 表示配置と角度判定で共通利用します。
 /// </summary>
@@ -170,12 +192,10 @@ public static class KanaTable
 
 /// <summary>
 /// 位置差に基づくフリック方向判定（デッドゾーン＋距離/角度ヒステリシス付き）。
+/// 表示用方向ベクトル（KanaTable.GetDirectionUnitVector）と共通の方向規則を使用します。
 /// </summary>
 public static class KanaFlickDirectionResolver
 {
-    /// <summary>
-    /// Grab開始位置からの2Dローカル差分と直前の方向から、次のフリック方向を算出します。
-    /// </summary>
     public static KanaFlickDirection Resolve(
         Vector2 localDelta,
         KanaFlickDirection currentDirection,
@@ -205,7 +225,6 @@ public static class KanaFlickDirectionResolver
         if (currentDirection == KanaFlickDirection.Center || currentDirection == rawDirection)
             return rawDirection;
 
-        // 軸上の境界付近（0°, 90°, -90°, ±180°）でのチラつきを抑える角度ヒステリシス
         float safeAngleHysteresis = Mathf.Clamp(angleHysteresisDeg, 0f, 35f);
         float currentCenterAngle = GetDirectionCenterAngleDeg(currentDirection);
         float diffFromCurrentCenter = Mathf.Abs(Mathf.DeltaAngle(currentCenterAngle, angleDeg));
@@ -229,32 +248,187 @@ public static class KanaFlickDirectionResolver
 
     public static float GetDirectionCenterAngleDeg(KanaFlickDirection direction)
     {
-        switch (direction)
-        {
-            case KanaFlickDirection.TopRight:
-                return 45f;
-            case KanaFlickDirection.BottomRight:
-                return -45f;
-            case KanaFlickDirection.BottomLeft:
-                return -135f;
-            case KanaFlickDirection.TopLeft:
-                return 135f;
-            default:
-                return 0f;
-        }
+        Vector2 unit = KanaTable.GetDirectionUnitVector(direction);
+        if (unit.x == 0f && unit.y == 0f)
+            return 0f;
+
+        return Mathf.Atan2(unit.y, unit.x) * Mathf.Rad2Deg;
     }
 }
 
 /// <summary>
-/// 円形レイアウトおよび画面内クランプの純粋な幾何計算を提供します。
+/// 召喚直後およびトラッキング復帰時の誤入力防止を管理する純粋ロジックです。
+/// 「入力禁止時間の経過」AND「追跡された開いた手の確認」の両方を満たした後の
+/// 新規Grabからのみ操作を解禁します。
+/// </summary>
+public struct KanaSummonGuard
+{
+    private float lockedUntilTime;
+    private bool unlockedForNewGrab;
+    private bool sawTrackedOpenHand;
+
+    public bool IsUnlocked => unlockedForNewGrab;
+    public bool SawTrackedOpenHand => sawTrackedOpenHand;
+
+    public void Begin(float currentTime, float cooldownSeconds)
+    {
+        lockedUntilTime = currentTime + Mathf.Max(0f, cooldownSeconds);
+        unlockedForNewGrab = false;
+        sawTrackedOpenHand = false;
+    }
+
+    public void RequireOpenHandAfterTrackingLoss()
+    {
+        unlockedForNewGrab = false;
+        sawTrackedOpenHand = false;
+    }
+
+    public void Reset()
+    {
+        lockedUntilTime = 0f;
+        unlockedForNewGrab = false;
+        sawTrackedOpenHand = false;
+    }
+
+    /// <summary>
+    /// 操作手の最新状態を反映し、新規Grabを受け入れ可能かどうかを返します。
+    /// </summary>
+    public bool UpdateHandState(float currentTime, bool isTracked, bool isGrabbing)
+    {
+        if (!isTracked)
+        {
+            // 追跡消失の疑似Releaseでは絶対に解禁しない
+            unlockedForNewGrab = false;
+            sawTrackedOpenHand = false;
+            return false;
+        }
+
+        if (isGrabbing)
+        {
+            // 解禁前（時間経過前または開いた手未確認）に握っている場合は解禁しない
+            if (!unlockedForNewGrab)
+                sawTrackedOpenHand = false;
+            return unlockedForNewGrab;
+        }
+
+        // 追跡された状態で手が開いている
+        sawTrackedOpenHand = true;
+        if (currentTime >= lockedUntilTime)
+            unlockedForNewGrab = true;
+
+        return unlockedForNewGrab;
+    }
+
+    public bool CanAcceptNewGrab(float currentTime, bool isTracked)
+    {
+        return isTracked && unlockedForNewGrab && currentTime >= lockedUntilTime;
+    }
+}
+
+/// <summary>
+/// 既存 RingScrollController_Angular と同様の角度差分＋デッドゾーン＋慣性減衰で
+/// メインリングの回転角を管理する純粋ロジックです。
+/// </summary>
+public struct KanaRingRotationLogic
+{
+    private float currentAngleDeg;
+    private float angularVelocityDegPerSec;
+    private Vector2 lastHandLocalPos;
+    private bool isDragging;
+
+    public float CurrentAngleDeg => currentAngleDeg;
+    public float AngularVelocity => angularVelocityDegPerSec;
+    public bool IsDragging => isDragging;
+    public bool HasInertia => !isDragging && Mathf.Abs(angularVelocityDegPerSec) >= 1f;
+
+    public void Reset(float initialAngleDeg = 0f)
+    {
+        currentAngleDeg = initialAngleDeg;
+        angularVelocityDegPerSec = 0f;
+        lastHandLocalPos = Vector2.zero;
+        isDragging = false;
+    }
+
+    public void StopImmediately()
+    {
+        isDragging = false;
+        angularVelocityDegPerSec = 0f;
+    }
+
+    public void BeginDrag(Vector2 handLocalPos)
+    {
+        isDragging = true;
+        lastHandLocalPos = handLocalPos;
+        angularVelocityDegPerSec = 0f;
+    }
+
+    public bool UpdateDrag(
+        Vector2 handLocalPos,
+        Vector2 ringCenterLocalPos,
+        float deltaTime,
+        float angleThresholdDeg,
+        float rotationMultiplier,
+        float minRadius = 10f)
+    {
+        if (!isDragging)
+            return false;
+
+        Vector2 from = lastHandLocalPos - ringCenterLocalPos;
+        Vector2 to = handLocalPos - ringCenterLocalPos;
+        lastHandLocalPos = handLocalPos;
+
+        if (from.magnitude < minRadius || to.magnitude < minRadius)
+            return false;
+
+        float fromAngle = Mathf.Atan2(from.y, from.x) * Mathf.Rad2Deg;
+        float toAngle = Mathf.Atan2(to.y, to.x) * Mathf.Rad2Deg;
+        float angleDelta = Mathf.DeltaAngle(fromAngle, toAngle);
+
+        if (Mathf.Abs(angleDelta) <= Mathf.Max(0f, angleThresholdDeg))
+            return false;
+
+        float applied = angleDelta * rotationMultiplier;
+        currentAngleDeg = NormalizeAngle(currentAngleDeg + applied);
+        if (deltaTime > 0.0001f)
+            angularVelocityDegPerSec = Mathf.Clamp(applied / deltaTime, -720f, 720f);
+
+        return true;
+    }
+
+    public void EndDrag()
+    {
+        isDragging = false;
+    }
+
+    public bool UpdateInertia(float deltaTime, float damping)
+    {
+        if (isDragging || Mathf.Abs(angularVelocityDegPerSec) < 1f)
+            return false;
+
+        currentAngleDeg = NormalizeAngle(currentAngleDeg + angularVelocityDegPerSec * deltaTime);
+        float decay = Mathf.Clamp01(deltaTime * Mathf.Max(0.1f, damping));
+        angularVelocityDegPerSec = angularVelocityDegPerSec * (1f - decay);
+
+        if (Mathf.Abs(angularVelocityDegPerSec) < 1f)
+            angularVelocityDegPerSec = 0f;
+
+        return true;
+    }
+
+    private static float NormalizeAngle(float deg)
+    {
+        deg %= 360f;
+        if (deg > 180f) deg -= 360f;
+        if (deg < -180f) deg += 360f;
+        return deg;
+    }
+}
+
+/// <summary>
+/// 円形レイアウトおよび画面内クランプ・入力欄回避配置の純粋な幾何計算を提供します。
 /// </summary>
 public static class KanaRingLayoutMath
 {
-    /// <summary>
-    /// theta = startAngle + i * 360 / N
-    /// x = R * sin(theta), y = R * cos(theta)
-    /// startAngle = 0 で上が index 0、時計回りに配置されます。
-    /// </summary>
     public static Vector2 CalculateRingPosition(int index, int count, float radius, float startAngleDeg = 0f)
     {
         if (count <= 0)
@@ -267,9 +441,6 @@ public static class KanaRingLayoutMath
             radius * Mathf.Cos(angleRad));
     }
 
-    /// <summary>
-    /// 隣接するキーの中心間距離 2 * R * sin(pi / N) を返します。
-    /// </summary>
     public static float CalculateAdjacentCenterDistance(int count, float radius)
     {
         if (count <= 1)
@@ -279,9 +450,21 @@ public static class KanaRingLayoutMath
     }
 
     /// <summary>
-    /// 親矩形のローカル境界内に文字盤全体の外接矩形（中心基準の min/max）が収まるよう、
-    /// 必要なスケールとクランプ後の位置を算出します。
+    /// 2つの矩形の共通部分（Intersection）を返します。交差しない場合は fallback を返します。
     /// </summary>
+    public static Rect IntersectRects(Rect a, Rect b, Rect fallback)
+    {
+        float xMin = Mathf.Max(a.xMin, b.xMin);
+        float yMin = Mathf.Max(a.yMin, b.yMin);
+        float xMax = Mathf.Min(a.xMax, b.xMax);
+        float yMax = Mathf.Min(a.yMax, b.yMax);
+
+        if (xMax <= xMin || yMax <= yMin)
+            return fallback;
+
+        return new Rect(xMin, yMin, xMax - xMin, yMax - yMin);
+    }
+
     public static void FitBoundsInParent(
         Rect parentRect,
         Vector2 desiredCenter,
@@ -322,5 +505,154 @@ public static class KanaRingLayoutMath
             : (minCenterY + maxCenterY) * 0.5f;
 
         fittedCenter = new Vector2(x, y);
+    }
+
+    /// <summary>
+    /// 入力欄矩形を避けつつ、有効表示領域内に収まる最適な配置（下 → 上 → 右 → 左の優先順）を算出します。
+    /// 縮小なしで収まる候補を優先し、いずれも縮小が必要な場合は最も大きく表示できる候補を選びます。
+    /// </summary>
+    public static void CalculatePlacementAroundInputField(
+        Rect visibleBounds,
+        Rect inputFieldRect,
+        Vector2 localBoundsMin,
+        Vector2 localBoundsMax,
+        float margin,
+        float inputFieldGap,
+        float minScale,
+        out Vector2 bestCenter,
+        out float bestScale)
+    {
+        float safeMargin = Mathf.Max(0f, margin);
+        float safeGap = Mathf.Max(0f, inputFieldGap);
+        float contentWidth = Mathf.Max(1f, localBoundsMax.x - localBoundsMin.x);
+        float contentHeight = Mathf.Max(1f, localBoundsMax.y - localBoundsMin.y);
+        float localCenterOffsetX = (localBoundsMin.x + localBoundsMax.x) * 0.5f;
+        float localCenterOffsetY = (localBoundsMin.y + localBoundsMax.y) * 0.5f;
+
+        // 4つの候補領域：下（最優先）、上、右、左
+        Rect[] candidateRegions =
+        {
+            // Below inputField
+            RectFromMinMax(
+                visibleBounds.xMin + safeMargin,
+                visibleBounds.yMin + safeMargin,
+                visibleBounds.xMax - safeMargin,
+                inputFieldRect.yMin - safeGap),
+            // Above inputField
+            RectFromMinMax(
+                visibleBounds.xMin + safeMargin,
+                inputFieldRect.yMax + safeGap,
+                visibleBounds.xMax - safeMargin,
+                visibleBounds.yMax - safeMargin),
+            // Right of inputField
+            RectFromMinMax(
+                inputFieldRect.xMax + safeGap,
+                visibleBounds.yMin + safeMargin,
+                visibleBounds.xMax - safeMargin,
+                visibleBounds.yMax - safeMargin),
+            // Left of inputField
+            RectFromMinMax(
+                visibleBounds.xMin + safeMargin,
+                visibleBounds.yMin + safeMargin,
+                inputFieldRect.xMin - safeGap,
+                visibleBounds.yMax - safeMargin)
+        };
+
+        float clampedMinScale = Mathf.Clamp(minScale, 0.1f, 1f);
+        float inputCenterX = (inputFieldRect.xMin + inputFieldRect.xMax) * 0.5f;
+        float inputCenterY = (inputFieldRect.yMin + inputFieldRect.yMax) * 0.5f;
+
+        int chosenIndex = -1;
+        float chosenScale = -1f;
+        Vector2 chosenCenter = Vector2.zero;
+
+        for (int i = 0; i < candidateRegions.Length; i++)
+        {
+            Rect region = candidateRegions[i];
+            if (region.width <= 1f || region.height <= 1f)
+                continue;
+
+            float rawScale = Mathf.Min(1f, Mathf.Min(region.width / contentWidth, region.height / contentHeight));
+            if (rawScale < clampedMinScale)
+                continue;
+
+            // 下/上は入力欄に寄せ、右/左は入力欄中央Yに合わせる
+            Vector2 desiredCenter;
+            if (i == 0) // Below: 上端を入力欄の下に揃える
+            {
+                float desiredX = inputCenterX - localCenterOffsetX * rawScale;
+                float desiredY = region.yMax - localBoundsMax.y * rawScale;
+                desiredCenter = new Vector2(desiredX, desiredY);
+            }
+            else if (i == 1) // Above: 下端を入力欄の上に揃える
+            {
+                float desiredX = inputCenterX - localCenterOffsetX * rawScale;
+                float desiredY = region.yMin - localBoundsMin.y * rawScale;
+                desiredCenter = new Vector2(desiredX, desiredY);
+            }
+            else if (i == 2) // Right
+            {
+                float desiredX = region.xMin - localBoundsMin.x * rawScale;
+                float desiredY = inputCenterY - localCenterOffsetY * rawScale;
+                desiredCenter = new Vector2(desiredX, desiredY);
+            }
+            else // Left
+            {
+                float desiredX = region.xMax - localBoundsMax.x * rawScale;
+                float desiredY = inputCenterY - localCenterOffsetY * rawScale;
+                desiredCenter = new Vector2(desiredX, desiredY);
+            }
+
+            FitBoundsInParent(
+                region,
+                desiredCenter,
+                localBoundsMin,
+                localBoundsMax,
+                0f,
+                clampedMinScale,
+                out Vector2 candidateCenter,
+                out float candidateScale);
+
+            // 下側(i==0)で等倍(1.0)に収まるなら即確定。そうでなければ最も大きく表示できる候補を採用。
+            if (i == 0 && candidateScale >= 0.999f)
+            {
+                bestCenter = candidateCenter;
+                bestScale = candidateScale;
+                return;
+            }
+
+            if (candidateScale > chosenScale + 0.01f)
+            {
+                chosenIndex = i;
+                chosenScale = candidateScale;
+                chosenCenter = candidateCenter;
+            }
+        }
+
+        if (chosenIndex >= 0)
+        {
+            bestCenter = chosenCenter;
+            bestScale = chosenScale;
+            return;
+        }
+
+        // いずれの非重複領域もminScale未満なら、可視領域全体に対してフィットさせる
+        Vector2 fallbackDesired = new Vector2(
+            inputCenterX - localCenterOffsetX,
+            inputFieldRect.yMin - safeGap - localBoundsMax.y);
+        FitBoundsInParent(
+            visibleBounds,
+            fallbackDesired,
+            localBoundsMin,
+            localBoundsMax,
+            safeMargin,
+            clampedMinScale,
+            out bestCenter,
+            out bestScale);
+    }
+
+    private static Rect RectFromMinMax(float xMin, float yMin, float xMax, float yMax)
+    {
+        return new Rect(xMin, yMin, Mathf.Max(0f, xMax - xMin), Mathf.Max(0f, yMax - yMin));
     }
 }

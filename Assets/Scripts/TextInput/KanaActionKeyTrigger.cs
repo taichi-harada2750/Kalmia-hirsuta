@@ -137,7 +137,7 @@ public class KanaActionKeyTrigger : MonoBehaviour
 
     private void OnTriggerExit(Collider other)
     {
-        if (!KanaRowTrigger.TryGetHandFromCollider(other, out KISHand hand))
+        if (!KanaHandIdentifier.TryGetHand(other, out KISHand hand))
             return;
 
         hoveringPointers.Remove(other.GetInstanceID());
@@ -180,7 +180,7 @@ public class KanaActionKeyTrigger : MonoBehaviour
 
     private void RegisterPointer(Collider other)
     {
-        if (!KanaRowTrigger.TryGetHandFromCollider(other, out KISHand hand))
+        if (!KanaHandIdentifier.TryGetHand(other, out KISHand hand))
             return;
 
         hoveringPointers[other.GetInstanceID()] = hand;

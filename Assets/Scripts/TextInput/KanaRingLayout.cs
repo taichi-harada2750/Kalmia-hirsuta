@@ -21,13 +21,15 @@ public class KanaGeneratedKeyMarker : MonoBehaviour
 }
 
 /// <summary>
-/// かな文字盤のメインリング（10行）、中央「閉じる」キー、共通サブリング（5候補）、
-/// およびリング外の編集キー群を共通テンプレート/Prefabから自動生成し、円形配置します。
+/// かな文字盤のメインリング（10行・回転対応）、中央「閉じる」キー（非回転）、
+/// 共通サブリング（5候補・非回転）、およびリング外の編集キー群（非回転）を
+/// 共通テンプレート/Prefabから自動生成・配置します。
 /// </summary>
 public class KanaRingLayout : MonoBehaviour
 {
     [Header("Containers")]
     [SerializeField] private RectTransform mainRingContainer;
+    [SerializeField] private RectTransform centerControlsContainer;
     [SerializeField] private RectTransform subRingContainer;
     [SerializeField] private RectTransform editKeysContainer;
 
@@ -48,19 +50,19 @@ public class KanaRingLayout : MonoBehaviour
 
     [Header("Main Ring Geometry (Canvas Local Units)")]
     [Tooltip("メインリング半径 R。10キー時の隣接中心間距離は 2*R*sin(pi/10) ≈ 0.618*R。")]
-    [SerializeField] private float mainRingRadius = 112f;
+    [SerializeField] private float mainRingRadius = 90f;
     [Tooltip("開始角度（度）。0度で上を「あ」、時計回りに配置します。")]
     [SerializeField] private float startAngleDeg = 0f;
-    [SerializeField] private float rowKeyDiameter = 54f;
+    [SerializeField] private float rowKeyDiameter = 44f;
     [SerializeField] private float closeKeyDiameter = 56f;
 
     [Header("Sub Ring Geometry (Canvas Local Units)")]
     [SerializeField] private float subRingRadius = 68f;
-    [SerializeField] private float candidateKeyDiameter = 52f;
+    [SerializeField] private float candidateKeyDiameter = 42f;
 
     [Header("Edit Panel Geometry (Canvas Local Units)")]
     [Tooltip("リング外に配置する編集キー群の左上基準オフセット。")]
-    [SerializeField] private Vector2 editPanelOffset = new Vector2(178f, 78f);
+    [SerializeField] private Vector2 editPanelOffset = new Vector2(148f, 62f);
     [SerializeField] private Vector2 editKeySize = new Vector2(56f, 40f);
     [SerializeField] private Vector2 editKeySpacing = new Vector2(8f, 10f);
     [SerializeField] private int editColumns = 2;
@@ -69,6 +71,8 @@ public class KanaRingLayout : MonoBehaviour
     [Tooltip("視覚サイズに対するColliderの増減余白（0で視覚領域と完全一致）。")]
     [SerializeField] private float colliderPadding = 0f;
     [SerializeField] private float colliderDepth = 15f;
+    [Tooltip("生成キーのBoxCollider中心Zオフセット。手カーソルとの接触位置に合わせて調整可能。")]
+    [SerializeField] private float colliderCenterZ = 0f;
 
     private readonly List<KanaRowTrigger> rowTriggers = new List<KanaRowTrigger>();
     private readonly List<KanaCharacterView> candidateViews = new List<KanaCharacterView>();
@@ -78,12 +82,14 @@ public class KanaRingLayout : MonoBehaviour
     public IReadOnlyList<KanaCharacterView> CandidateViews => candidateViews;
     public IReadOnlyList<KanaActionKeyTrigger> ActionTriggers => actionTriggers;
     public RectTransform MainRingContainer => mainRingContainer;
+    public RectTransform CenterControlsContainer => centerControlsContainer;
     public RectTransform SubRingContainer => subRingContainer;
     public RectTransform EditKeysContainer => editKeysContainer;
 
     public float MainRingRadius => mainRingRadius;
     public float StartAngleDeg => startAngleDeg;
     public float RowKeyDiameter => rowKeyDiameter;
+    public float CloseKeyDiameter => closeKeyDiameter;
     public float SubRingRadius => subRingRadius;
     public float CandidateKeyDiameter => candidateKeyDiameter;
 
@@ -128,7 +134,7 @@ public class KanaRingLayout : MonoBehaviour
 
         bool hasAllRows = rowTriggers.Count == rows.Length;
         bool hasAllCandidates = candidateViews.Count == KanaTable.AllDirections.Length;
-        bool hasAllActions = actionTriggers.Count == EditKeySpecs.Length + 1; // +1 for Close
+        bool hasAllActions = actionTriggers.Count == EditKeySpecs.Length + 1;
 
         if (!hasAllRows || !hasAllCandidates || !hasAllActions)
         {
@@ -136,12 +142,13 @@ public class KanaRingLayout : MonoBehaviour
             return;
         }
 
+        // 旧バージョンのシーンで「閉じる」キーが mainRingContainer 配下にある場合、非回転コンテナへ移す
+        ReparentCloseKeyToCenterControls();
         ApplyConfigurationAndLayout(controller, rows);
     }
 
     /// <summary>
     /// 自動生成マーク付きのキーのみを安全に破棄し、全キーを再生成・配置します。
-    /// EditorからのUndo付き生成にも対応します。
     /// </summary>
     public void Rebuild(
         KanaRingController controller,
@@ -160,7 +167,7 @@ public class KanaRingLayout : MonoBehaviour
         candidateViews.Clear();
         actionTriggers.Clear();
 
-        // 1. メインリング 10行キー
+        // 1. メインリング 10行キー（回転コンテナ配下）
         for (int i = 0; i < rows.Length; i++)
         {
             KanaRowEntry entry = rows[i];
@@ -177,10 +184,10 @@ public class KanaRingLayout : MonoBehaviour
             rowTriggers.Add(trigger);
         }
 
-        // 2. 中央「閉じる」キー
+        // 2. 中央「閉じる」キー（メインリング回転に巻き込まれない独立コンテナ配下）
         GameObject closeObj = CreateKeyObject(
             closeKeyPrefab != null ? closeKeyPrefab : editKeyPrefab,
-            mainRingContainer,
+            centerControlsContainer,
             "ActionKey_Close",
             "action_Close",
             closeFontSize,
@@ -190,7 +197,7 @@ public class KanaRingLayout : MonoBehaviour
         closeTrigger.Configure(controller, KanaEditAction.Close, "閉じる");
         actionTriggers.Add(closeTrigger);
 
-        // 3. 共通サブリング 5候補キー（中央＋斜め4方向）
+        // 3. 共通サブリング 5候補キー（非回転コンテナ配下）
         for (int i = 0; i < KanaTable.AllDirections.Length; i++)
         {
             KanaFlickDirection dir = KanaTable.AllDirections[i];
@@ -208,7 +215,7 @@ public class KanaRingLayout : MonoBehaviour
             candidateViews.Add(view);
         }
 
-        // 4. リング外 編集キー群
+        // 4. リング外 編集キー群（非回転コンテナ配下）
         for (int i = 0; i < EditKeySpecs.Length; i++)
         {
             EditKeySpec spec = EditKeySpecs[i];
@@ -228,9 +235,6 @@ public class KanaRingLayout : MonoBehaviour
         ApplyConfigurationAndLayout(controller, rows);
     }
 
-    /// <summary>
-    /// 自動生成マーク付きのオブジェクトだけを削除します（手動配置オブジェクトは保持）。
-    /// </summary>
     public void ClearGeneratedKeys(Action<GameObject> onObjectDestroyed = null)
     {
         KanaGeneratedKeyMarker[] markers = GetComponentsInChildren<KanaGeneratedKeyMarker>(true);
@@ -254,12 +258,28 @@ public class KanaRingLayout : MonoBehaviour
     }
 
     /// <summary>
-    /// 現在のパラメータに基づき、全キーのRectTransform座標・サイズ・Colliderを同期します。
+    /// メインリングを指定角度（Z軸）に回転し、各行キーの文字を正立維持します。
+    /// キーの再生成は行わず、Collider・閉じるキー・編集キー・サブリングとの整合を保ちます。
     /// </summary>
+    public void ApplyRowRingRotation(float angleDeg)
+    {
+        if (mainRingContainer != null)
+            mainRingContainer.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
+
+        Quaternion uprightRotation = Quaternion.Euler(0f, 0f, -angleDeg);
+        for (int i = 0; i < rowTriggers.Count; i++)
+        {
+            if (rowTriggers[i] != null)
+                rowTriggers[i].transform.localRotation = uprightRotation;
+        }
+    }
+
     public void ApplyConfigurationAndLayout(KanaRingController controller, KanaRowEntry[] rows)
     {
         if (rows == null || rows.Length == 0)
             rows = KanaTable.CreateDefaultRows();
+
+        float currentRingAngle = mainRingContainer != null ? mainRingContainer.localEulerAngles.z : 0f;
 
         // メインリングの10行を等間隔円形配置
         int rowCount = rowTriggers.Count;
@@ -279,7 +299,12 @@ public class KanaRingLayout : MonoBehaviour
             SyncBoxCollider(trigger.gameObject, rowSize);
         }
 
-        // サブリング5候補を方向テーブルに従って配置
+        ApplyRowRingRotation(currentRingAngle);
+
+        // サブリング5候補を方向テーブルに従って配置（常に非回転・正立）
+        if (subRingContainer != null)
+            subRingContainer.localRotation = Quaternion.identity;
+
         Vector2 candSize = new Vector2(candidateKeyDiameter, candidateKeyDiameter);
         for (int i = 0; i < candidateViews.Count; i++)
         {
@@ -325,21 +350,19 @@ public class KanaRingLayout : MonoBehaviour
             }
         }
 
-        // サブリングを最前面に描画するため末尾へ移動
         if (subRingContainer != null)
             subRingContainer.SetAsLastSibling();
     }
 
     /// <summary>
     /// メインリング・サブリング・編集キー群をすべて含むローカル外接矩形を算出します。
-    /// 画面端召喚時のクランプおよび自動縮小に使用します。
     /// </summary>
     public void GetKeyboardLocalBounds(bool subRingAtCenter, out Vector2 min, out Vector2 max)
     {
         float mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
         float subExtent = subRingAtCenter
             ? (subRingRadius + candidateKeyDiameter * 0.5f)
-            : (mainRingRadius + subRingRadius + candidateKeyDiameter * 0.5f);
+            : (mainRingRadius + subRingRadius * 0.55f + candidateKeyDiameter * 0.5f);
 
         float ringExtent = Mathf.Max(mainExtent, subExtent);
         min = new Vector2(-ringExtent, -ringExtent);
@@ -361,9 +384,30 @@ public class KanaRingLayout : MonoBehaviour
         max.y = Mathf.Max(max.y, editMaxY);
     }
 
+    public float GetSubRingHalfExtent()
+    {
+        return subRingRadius + candidateKeyDiameter * 0.5f;
+    }
+
     public float GetAdjacentRowCenterDistance(int rowCount = 10)
     {
         return KanaRingLayoutMath.CalculateAdjacentCenterDistance(rowCount, mainRingRadius);
+    }
+
+    private void ReparentCloseKeyToCenterControls()
+    {
+        if (centerControlsContainer == null)
+            return;
+
+        for (int i = 0; i < actionTriggers.Count; i++)
+        {
+            KanaActionKeyTrigger trigger = actionTriggers[i];
+            if (trigger != null && trigger.Action == KanaEditAction.Close &&
+                trigger.transform.parent != centerControlsContainer)
+            {
+                trigger.transform.SetParent(centerControlsContainer, false);
+            }
+        }
     }
 
     private void CollectExistingGeneratedKeys()
@@ -395,14 +439,17 @@ public class KanaRingLayout : MonoBehaviour
     {
         if (mainRingContainer == null)
             mainRingContainer = FindOrCreateContainer("MainRing", onObjectCreated);
+        if (centerControlsContainer == null)
+            centerControlsContainer = FindOrCreateContainer("CenterControls", onObjectCreated);
         if (editKeysContainer == null)
             editKeysContainer = FindOrCreateContainer("EditKeys", onObjectCreated);
         if (subRingContainer == null)
             subRingContainer = FindOrCreateContainer("SubRing", onObjectCreated);
 
-        ConfigureContainerRect(mainRingContainer);
-        ConfigureContainerRect(editKeysContainer);
-        ConfigureContainerRect(subRingContainer);
+        ConfigureContainerRect(mainRingContainer, preserveRotation: true);
+        ConfigureContainerRect(centerControlsContainer, preserveRotation: false);
+        ConfigureContainerRect(editKeysContainer, preserveRotation: false);
+        ConfigureContainerRect(subRingContainer, preserveRotation: false);
     }
 
     private RectTransform FindOrCreateContainer(string containerName, Action<GameObject> onObjectCreated)
@@ -422,7 +469,7 @@ public class KanaRingLayout : MonoBehaviour
         return obj.GetComponent<RectTransform>();
     }
 
-    private static void ConfigureContainerRect(RectTransform rt)
+    private static void ConfigureContainerRect(RectTransform rt, bool preserveRotation)
     {
         if (rt == null)
             return;
@@ -432,7 +479,8 @@ public class KanaRingLayout : MonoBehaviour
         rt.pivot = new Vector2(0.5f, 0.5f);
         rt.anchoredPosition = Vector2.zero;
         rt.localScale = Vector3.one;
-        rt.localRotation = Quaternion.identity;
+        if (!preserveRotation)
+            rt.localRotation = Quaternion.identity;
     }
 
     private GameObject CreateKeyObject(
@@ -511,7 +559,6 @@ public class KanaRingLayout : MonoBehaviour
     {
         if (fontAsset == null)
         {
-            // 1. 同一シーン内の既存TMP_Textから日本語フォントを優先的に再利用
             TMP_Text[] sceneTexts = FindObjectsOfType<TMP_Text>(true);
             for (int i = 0; i < sceneTexts.Length; i++)
             {
@@ -552,7 +599,6 @@ public class KanaRingLayout : MonoBehaviour
 
         if (keyBackgroundSprite == null)
         {
-            // 既存の白基調角丸ボタン（UISprite等）があれば再利用
             Image[] sceneImages = FindObjectsOfType<Image>(true);
             for (int i = 0; i < sceneImages.Length; i++)
             {
@@ -584,7 +630,7 @@ public class KanaRingLayout : MonoBehaviour
     {
         BoxCollider col = EnsureComponent<BoxCollider>(obj);
         col.isTrigger = true;
-        col.center = Vector3.zero;
+        col.center = new Vector3(0f, 0f, colliderCenterZ);
         col.size = new Vector3(
             Mathf.Max(1f, visualSize.x + colliderPadding),
             Mathf.Max(1f, visualSize.y + colliderPadding),

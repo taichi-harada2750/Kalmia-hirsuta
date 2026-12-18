@@ -57,22 +57,29 @@ public static class KanaKeyboardSceneSetupEditor
         controllerSo.ApplyModifiedProperties();
 
         // 4. TMP_InputField への TextFieldKeyboardSummonTrigger と BoxCollider 設定
+        //    既存のBoxColliderがある場合はユーザー調整値（特にZ中心・厚み）を保持する。
         TMP_InputField targetField = textInput != null ? textInput.InputField : Object.FindObjectOfType<TMP_InputField>(true);
         if (targetField != null)
         {
             BoxCollider col = targetField.GetComponent<BoxCollider>();
             if (col == null)
+            {
                 col = Undo.AddComponent<BoxCollider>(targetField.gameObject);
+                RectTransform fieldRt = targetField.GetComponent<RectTransform>();
+                Vector2 fieldSize = fieldRt != null ? fieldRt.rect.size : new Vector2(160f, 30f);
+                if (fieldSize.x < 1f) fieldSize.x = 160f;
+                if (fieldSize.y < 1f) fieldSize.y = 30f;
 
-            RectTransform fieldRt = targetField.GetComponent<RectTransform>();
-            Vector2 fieldSize = fieldRt != null ? fieldRt.rect.size : new Vector2(160f, 30f);
-            if (fieldSize.x < 1f) fieldSize.x = 160f;
-            if (fieldSize.y < 1f) fieldSize.y = 30f;
-
-            Undo.RecordObject(col, "Sync InputField Collider");
-            col.isTrigger = true;
-            col.center = Vector3.zero;
-            col.size = new Vector3(fieldSize.x, fieldSize.y, 15f);
+                Undo.RecordObject(col, "Sync InputField Collider");
+                col.isTrigger = true;
+                col.center = Vector3.zero;
+                col.size = new Vector3(fieldSize.x, fieldSize.y, 15f);
+            }
+            else if (!col.isTrigger)
+            {
+                Undo.RecordObject(col, "Ensure InputField Collider IsTrigger");
+                col.isTrigger = true;
+            }
 
             TextFieldKeyboardSummonTrigger summonTrigger = targetField.GetComponent<TextFieldKeyboardSummonTrigger>();
             if (summonTrigger == null)

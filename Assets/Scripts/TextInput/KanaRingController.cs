@@ -14,18 +14,21 @@ public enum KanaInputState
     RowGrabbed = 3,
     FlickSelecting = 4,
     ActionGrabbed = 5,
-    Closing = 6
+    RingRotating = 6,
+    Closing = 7
 }
 
 /// <summary>
-/// KISのイベントとローカル状態機械を用いて、10行かなリングのフリック入力と
-/// 編集操作（削除・濁点・小文字・空白・改行・句読点・全消去・閉じる）を一元管理します。
+/// KISのイベントとローカル状態機械を用いて、10行かなリングのフリック入力・
+/// メインリング回転・編集操作を一元管理します。
 /// </summary>
 public class KanaRingController : MonoBehaviour
 {
     [Header("KIS")]
     [SerializeField] private UnityUIOutputAdapter kisAdapter;
     [SerializeField] private KISManager kisManager;
+    [Tooltip("AnyHandSessionLock: 召喚した手をセッション操作手としてロック。FixedHand: 下のinputHandのみ使用。")]
+    [SerializeField] private KanaHandSelectionMode handSelectionMode = KanaHandSelectionMode.AnyHandSessionLock;
     [SerializeField] private KISHand inputHand = KISHand.Right;
 
     [Header("Keyboard")]
@@ -36,17 +39,27 @@ public class KanaRingController : MonoBehaviour
     [Header("Kana Table (Externalizable)")]
     [SerializeField] private KanaRowEntry[] kanaRows;
 
+    [Header("Summon Safety")]
+    [Tooltip("召喚完了フレームからの入力禁止時間（秒）。時間経過かつ追跡中の開いた手を確認後の新規Grabから操作を許可します。")]
+    [SerializeField] private float summonInputCooldown = 0.5f;
+
     [Header("Sub Ring & Flick Tuning")]
     [Tooltip("行を掴んでからサブリングを展開するまでの短い猶予時間（秒）。展開前に正常Releaseした場合は中央文字を確定します。")]
     [SerializeField] private float subRingExpandDelay = 0.15f;
-    [Tooltip("Grab開始位置（Canvasローカル座標）からこの距離未満なら中央文字を選択します。")]
-    [SerializeField] private float deadZone = 22f;
-    [Tooltip("中央へ復帰する際の距離ヒステリシス（Canvasローカル単位）。")]
+    [Tooltip("サブリング中心（サブリング親のローカル座標）からこの距離未満なら中央文字を選択します。")]
+    [SerializeField] private float deadZone = 20f;
+    [Tooltip("中央へ復帰する際の距離ヒステリシス（ローカル単位）。")]
     [SerializeField] private float deadZoneHysteresis = 5f;
     [Tooltip("象限境界でのチラつきを防ぐ角度ヒステリシス（度）。")]
     [SerializeField] private float angleHysteresisDeg = 10f;
-    [Tooltip("trueの場合、サブリングをメインリング中央に展開し他行を弱調します。falseの場合は掴んだ行キー位置に展開します。")]
-    [SerializeField] private bool subRingAtCenter = true;
+
+    [Header("Main Ring Rotation (RingScrollController_Angular Style)")]
+    [SerializeField] private bool enableRingRotation = true;
+    [SerializeField] private float rotationAngleThreshold = 1.5f;
+    [SerializeField] private float rotationMultiplier = 1.2f;
+    [SerializeField] private float rotationDamping = 6f;
+    [SerializeField] private float rotationOuterMargin = 40f;
+    [SerializeField] private string scrollSEKey = "scroll";
 
     [Header("Edit Action Tuning")]
     [Tooltip("全消去キーの誤操作防止用長押し時間（秒）。")]
@@ -54,6 +67,10 @@ public class KanaRingController : MonoBehaviour
 
     [Header("Audio (Optional)")]
     [SerializeField] private string confirmSEKey = "click";
+
+    [Header("Diagnostics (Default OFF)")]
+    [SerializeField] private bool enableDiagnosticLogs = false;
+    [SerializeField] private bool showDebugGizmos = false;
 
     private readonly Dictionary<KanaRow, HashSet<KISHand>> hoveredHandsByRow =
         new Dictionary<KanaRow, HashSet<KISHand>>();
@@ -66,20 +83,25 @@ public class KanaRingController : MonoBehaviour
         new Dictionary<KanaEditAction, KanaActionKeyTrigger>();
 
     private KanaInputState state = KanaInputState.Hidden;
+    private KISHand? activeSessionHand;
+    private KanaSummonGuard summonGuard;
+    private KanaRingRotationLogic rotationLogic;
+
     private Vector2 grabStartLocalPosition;
+    private Vector2 flickOriginLocalPosition;
+    private Vector2 lastTrackedHandLocalPosition;
     private float grabStartTime;
     private KanaRow? selectedRow;
     private KanaRowEntry activeRowEntry;
     private KanaFlickDirection selectedDirection = KanaFlickDirection.Center;
     private string selectedCharacter;
     private KanaEditAction? activeAction;
-    private bool awaitingOpenHandAfterTrackingLoss;
     private bool subscribed;
 
     public KanaInputState State => state;
     public KanaFlickDirection SelectedDirection => selectedDirection;
     public string SelectedCharacter => selectedCharacter;
-    public bool SubRingAtCenter => subRingAtCenter;
+    public KISHand EffectiveHand => GetEffectiveHand();
 
     public KanaRowEntry[] GetRowEntries()
     {
@@ -91,6 +113,19 @@ public class KanaRingController : MonoBehaviour
     {
         if (target != null)
             textInputController = target;
+    }
+
+    public void SetActiveSessionHand(KISHand hand)
+    {
+        activeSessionHand = hand;
+        LogDiag($"Session hand locked to {hand} (mode={handSelectionMode})");
+    }
+
+    private KISHand GetEffectiveHand()
+    {
+        if (handSelectionMode == KanaHandSelectionMode.AnyHandSessionLock && activeSessionHand.HasValue)
+            return activeSessionHand.Value;
+        return inputHand;
     }
 
     private void Awake()
@@ -134,6 +169,17 @@ public class KanaRingController : MonoBehaviour
             return;
         }
 
+        // 召喚クールダウン中・復帰待機中にKISHandState更新をポーリング補助（時間経過のみで解禁判定）
+        if (state == KanaInputState.AwaitRelease && kisManager != null &&
+            kisManager.TryGetHandState(GetEffectiveHand(), out KISHandState handState))
+        {
+            if (summonGuard.UpdateHandState(Time.time, handState.isTracked, handState.isGrabbing))
+            {
+                LogDiag($"Summon guard unlocked for hand={GetEffectiveHand()}");
+                TransitionToReady();
+            }
+        }
+
         if (state == KanaInputState.RowGrabbed)
         {
             if (Time.time - grabStartTime >= Mathf.Max(0f, subRingExpandDelay))
@@ -145,11 +191,15 @@ public class KanaRingController : MonoBehaviour
         {
             UpdateClearAllHold();
         }
+        else if (enableRingRotation && state == KanaInputState.Ready && rotationLogic.HasInertia)
+        {
+            if (rotationLogic.UpdateInertia(Time.deltaTime, rotationDamping) && ringLayout != null)
+            {
+                ringLayout.ApplyRowRingRotation(rotationLogic.CurrentAngleDeg);
+            }
+        }
     }
 
-    /// <summary>
-    /// KanaRowTriggerからのHover通知。入力状態の判定はここでは行いません。
-    /// </summary>
     public void SetRowHover(KanaRow row, KISHand hand, bool isHovering)
     {
         if (!hoveredHandsByRow.TryGetValue(row, out HashSet<KISHand> hands))
@@ -163,13 +213,10 @@ public class KanaRingController : MonoBehaviour
         else
             hands.Remove(hand);
 
-        if (hand == inputHand && state == KanaInputState.Ready)
+        if (hand == GetEffectiveHand() && (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease))
             RefreshRowKeyVisuals();
     }
 
-    /// <summary>
-    /// KanaActionKeyTriggerからのHover通知。
-    /// </summary>
     public void SetActionHover(KanaEditAction action, KISHand hand, bool isHovering)
     {
         if (!hoveredHandsByAction.TryGetValue(action, out HashSet<KISHand> hands))
@@ -183,7 +230,7 @@ public class KanaRingController : MonoBehaviour
         else
             hands.Remove(hand);
 
-        if (hand == inputHand && state == KanaInputState.Ready)
+        if (hand == GetEffectiveHand() && (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease))
             RefreshActionKeyVisuals();
     }
 
@@ -200,48 +247,98 @@ public class KanaRingController : MonoBehaviour
 
     private void HandleGrab(HandData data)
     {
-        if (data.hand != inputHand || !data.isTracked || !IsKeyboardVisible())
+        KISHand effectiveHand = GetEffectiveHand();
+        if (data.hand != effectiveHand)
+        {
+            LogDiag($"Grab ignored: wrong hand={data.hand}, expected={effectiveHand}");
+            return;
+        }
+
+        if (!IsKeyboardVisible())
             return;
 
-        if (awaitingOpenHandAfterTrackingLoss || state != KanaInputState.Ready)
+        if (!summonGuard.CanAcceptNewGrab(Time.time, data.isTracked))
+        {
+            LogDiag($"Grab ignored: summonGuard locked (state={state}, tracked={data.isTracked})");
             return;
+        }
+
+        if (state != KanaInputState.Ready)
+        {
+            LogDiag($"Grab ignored: state={state}");
+            return;
+        }
+
+        // 慣性回転中にGrabされた場合はまず回転を止め、誤選択を防ぐため新規Grab待ちへ
+        if (rotationLogic.HasInertia)
+        {
+            rotationLogic.StopImmediately();
+            summonGuard.RequireOpenHandAfterTrackingLoss();
+            state = KanaInputState.AwaitRelease;
+            SetActionKeysInteractable(false);
+            RefreshRowKeyVisuals();
+            LogDiag("Grab stopped ring inertia; awaiting open hand before next input");
+            return;
+        }
+
+        Vector2 handLocal = ConvertHandWorldToSubRingParentLocal(data.position);
+        lastTrackedHandLocalPosition = handLocal;
 
         // 1. 行キーにHoverしている場合は行をロックしてRowGrabbedへ
-        if (TryGetHoveredRow(inputHand, out KanaRow hoveredRow) &&
+        if (TryGetHoveredRow(effectiveHand, out KanaRow hoveredRow) &&
             KanaTable.TryFindRow(kanaRows, hoveredRow, out KanaRowEntry entry))
         {
+            rotationLogic.StopImmediately();
             selectedRow = hoveredRow;
             activeRowEntry = entry;
             selectedDirection = KanaFlickDirection.Center;
             selectedCharacter = entry.GetCharacter(KanaFlickDirection.Center);
-            grabStartLocalPosition = ConvertHandWorldToLocal(data.position);
+            grabStartLocalPosition = handLocal;
+            flickOriginLocalPosition = handLocal;
             grabStartTime = Time.time;
             state = KanaInputState.RowGrabbed;
 
             SetActionKeysInteractable(false);
             RefreshRowKeyVisuals();
+            LogDiag($"RowGrabbed: row={hoveredRow}, hand={effectiveHand}, localPos={handLocal}");
             return;
         }
 
         // 2. 編集キーまたは閉じるキーにHoverしている場合はActionGrabbedへ
-        if (TryGetHoveredAction(inputHand, out KanaEditAction hoveredAction))
+        if (TryGetHoveredAction(effectiveHand, out KanaEditAction hoveredAction))
         {
+            rotationLogic.StopImmediately();
             activeAction = hoveredAction;
             grabStartTime = Time.time;
             state = KanaInputState.ActionGrabbed;
             RefreshActionKeyVisuals();
+            LogDiag($"ActionGrabbed: action={hoveredAction}, hand={effectiveHand}");
+            return;
+        }
+
+        // 3. どのキーにも重なっていないリング領域ならメインリング回転を開始
+        if (enableRingRotation && IsWithinRingRotationZone(handLocal))
+        {
+            rotationLogic.BeginDrag(handLocal);
+            state = KanaInputState.RingRotating;
+            SetActionKeysInteractable(false);
+            PlaySE(scrollSEKey);
+            LogDiag($"RingRotating started at localPos={handLocal}");
         }
     }
 
     private void HandleRelease(HandData data)
     {
-        if (data.hand != inputHand)
+        KISHand effectiveHand = GetEffectiveHand();
+        if (data.hand != effectiveHand)
             return;
 
         // トラッキング消失に伴うReleaseイベントでは絶対に確定せずキャンセルする
         if (!data.isTracked)
         {
-            awaitingOpenHandAfterTrackingLoss = true;
+            LogDiag($"Release cancelled: untracked (state={state})");
+            rotationLogic.StopImmediately();
+            summonGuard.RequireOpenHandAfterTrackingLoss();
             CancelActiveOperation(requireOpenHand: true);
             return;
         }
@@ -255,19 +352,24 @@ public class KanaRingController : MonoBehaviour
         switch (state)
         {
             case KanaInputState.AwaitRelease:
-                awaitingOpenHandAfterTrackingLoss = false;
-                TransitionToReady();
+                if (summonGuard.UpdateHandState(Time.time, true, false))
+                {
+                    LogDiag("AwaitRelease -> Ready on tracked Release");
+                    TransitionToReady();
+                }
                 break;
 
             case KanaInputState.RowGrabbed:
                 // 展開猶予前の正常Releaseは中央文字を確定
-                CommitCharacter(activeRowEntry.GetCharacter(KanaFlickDirection.Center));
+                string centerChar = activeRowEntry.GetCharacter(KanaFlickDirection.Center);
+                LogDiag($"Commit (quick tap): '{centerChar}'");
+                CommitCharacter(centerChar);
                 TransitionToReady();
                 break;
 
             case KanaInputState.FlickSelecting:
-                // Release直前の最新座標で選択を更新し、有効候補のみ1回確定
-                UpdateFlickSelection(data.position);
+                // Releaseフレームの不安定な座標で再選択せず、追跡中に安定選択されていた最後の有効候補を一度だけ確定
+                LogDiag($"Commit (flick): dir={selectedDirection}, char='{selectedCharacter}'");
                 CommitCharacter(selectedCharacter);
                 TransitionToReady();
                 break;
@@ -276,36 +378,50 @@ public class KanaRingController : MonoBehaviour
                 KanaEditAction? actionToRun = activeAction;
                 if (actionToRun.HasValue && actionToRun.Value != KanaEditAction.ClearAll)
                 {
+                    LogDiag($"Execute edit action: {actionToRun.Value}");
                     ExecuteEditAction(actionToRun.Value);
                 }
                 if (state != KanaInputState.Hidden && state != KanaInputState.Closing)
                     TransitionToReady();
+                break;
+
+            case KanaInputState.RingRotating:
+                rotationLogic.EndDrag();
+                LogDiag($"RingRotating ended (vel={rotationLogic.AngularVelocity:F1})");
+                TransitionToReady();
                 break;
         }
     }
 
     private void HandleHandStateUpdated(KISHandState handState)
     {
-        if (handState.hand != inputHand)
+        KISHand effectiveHand = GetEffectiveHand();
+        if (handState.hand != effectiveHand)
             return;
 
         if (!handState.isTracked)
         {
-            awaitingOpenHandAfterTrackingLoss = true;
-            if (IsKeyboardVisible())
+            rotationLogic.StopImmediately();
+            summonGuard.RequireOpenHandAfterTrackingLoss();
+            if (IsKeyboardVisible() && state != KanaInputState.AwaitRelease)
+            {
+                LogDiag($"Tracking lost during state={state}; cancelling and awaiting open hand");
                 CancelActiveOperation(requireOpenHand: true);
+            }
             return;
         }
 
         if (!IsKeyboardVisible())
             return;
 
-        // トラッキング復帰後または召喚直後は、開いた手を確認するまで新規入力を許可しない
-        if (awaitingOpenHandAfterTrackingLoss || state == KanaInputState.AwaitRelease)
+        Vector2 handLocal = ConvertHandWorldToSubRingParentLocal(handState.position);
+        lastTrackedHandLocalPosition = handLocal;
+
+        if (state == KanaInputState.AwaitRelease)
         {
-            if (!handState.isGrabbing)
+            if (summonGuard.UpdateHandState(Time.time, true, handState.isGrabbing))
             {
-                awaitingOpenHandAfterTrackingLoss = false;
+                LogDiag("AwaitRelease -> Ready (cooldown elapsed & tracked open hand)");
                 TransitionToReady();
             }
             return;
@@ -313,33 +429,39 @@ public class KanaRingController : MonoBehaviour
 
         if (state == KanaInputState.FlickSelecting && handState.isGrabbing)
         {
-            UpdateFlickSelection(handState.position);
+            UpdateFlickSelection(handLocal);
+        }
+        else if (state == KanaInputState.RingRotating && handState.isGrabbing)
+        {
+            if (rotationLogic.UpdateDrag(
+                    handLocal,
+                    Vector2.zero,
+                    Time.deltaTime,
+                    rotationAngleThreshold,
+                    rotationMultiplier) && ringLayout != null)
+            {
+                ringLayout.ApplyRowRingRotation(rotationLogic.CurrentAngleDeg);
+            }
         }
     }
 
     private void EnterShownState()
     {
+        if (keyboardPresenter != null && keyboardPresenter.LastSummonHand.HasValue)
+            activeSessionHand = keyboardPresenter.LastSummonHand.Value;
+
         ClearRuntimeSelections();
+        rotationLogic.StopImmediately();
         SetSubRingVisible(false);
 
-        bool handCurrentlyGrabbing = false;
-        if (kisManager != null && kisManager.TryGetHandState(inputHand, out KISHandState handState))
-        {
-            handCurrentlyGrabbing = handState.isGrabbing || !handState.isTracked;
-        }
-
-        if (handCurrentlyGrabbing)
-        {
-            state = KanaInputState.AwaitRelease;
-            SetActionKeysInteractable(false);
-        }
-        else
-        {
-            TransitionToReady();
-        }
+        // 召喚完了フレームから必ずクールダウン＋追跡中のOpenHand確認を要求
+        summonGuard.Begin(Time.time, summonInputCooldown);
+        state = KanaInputState.AwaitRelease;
+        SetActionKeysInteractable(false);
 
         RefreshRowKeyVisuals();
         RefreshActionKeyVisuals();
+        LogDiag($"Keyboard shown: hand={GetEffectiveHand()}, cooldown={summonInputCooldown:F2}s");
     }
 
     private void TransitionToReady()
@@ -373,9 +495,14 @@ public class KanaRingController : MonoBehaviour
     {
         SetSubRingVisible(false);
         ClearRuntimeSelections();
+        rotationLogic.Reset(0f);
+        if (ringLayout != null)
+            ringLayout.ApplyRowRingRotation(0f);
+
         hoveredHandsByRow.Clear();
         hoveredHandsByAction.Clear();
-        awaitingOpenHandAfterTrackingLoss = false;
+        summonGuard.Reset();
+        activeSessionHand = null;
         state = KanaInputState.Hidden;
 
         foreach (KanaRowTrigger trigger in rowTriggerMap.Values)
@@ -391,6 +518,7 @@ public class KanaRingController : MonoBehaviour
         selectedDirection = KanaFlickDirection.Center;
         selectedCharacter = null;
         grabStartLocalPosition = Vector2.zero;
+        flickOriginLocalPosition = Vector2.zero;
         grabStartTime = 0f;
         ClearCandidateSelectionFeedback();
     }
@@ -400,17 +528,50 @@ public class KanaRingController : MonoBehaviour
         if (!selectedRow.HasValue)
             return;
 
+        rotationLogic.StopImmediately();
         state = KanaInputState.FlickSelecting;
         ConfigureSubRingForRow(activeRowEntry);
-        PositionSubRing(selectedRow.Value);
+
+        // Grab成立時の手のローカル位置をサブリング中心とし、画面内クランプ後の位置を判定原点と完全統一する
+        Vector2 subRingCenter = ComputeClampedSubRingCenter(grabStartLocalPosition);
+        flickOriginLocalPosition = subRingCenter;
+
+        if (ringLayout != null && ringLayout.SubRingContainer != null)
+        {
+            ringLayout.SubRingContainer.anchoredPosition = subRingCenter;
+            ringLayout.SubRingContainer.localRotation = Quaternion.identity;
+        }
+
         SetSubRingVisible(true);
         SetActionKeysInteractable(false);
         RefreshRowKeyVisuals();
 
-        if (kisManager != null && kisManager.TryGetHandState(inputHand, out KISHandState handState) && handState.isTracked)
-            UpdateFlickSelection(handState.position);
-        else
-            RefreshCandidateSelectionFeedback();
+        // 操作開始直後は中央からずれないよう、まず中央を基準にフィードバック表示する
+        selectedDirection = KanaFlickDirection.Center;
+        selectedCharacter = activeRowEntry.TryGetCharacter(KanaFlickDirection.Center, out string centerCh) ? centerCh : null;
+        RefreshCandidateSelectionFeedback();
+
+        LogDiag($"SubRing expanded: row={selectedRow.Value}, origin={flickOriginLocalPosition}");
+    }
+
+    private Vector2 ComputeClampedSubRingCenter(Vector2 desiredCenter)
+    {
+        if (ringLayout == null || ringLayout.SubRingContainer == null || keyboardPresenter == null)
+            return desiredCenter;
+
+        RectTransform subParent = ringLayout.SubRingContainer.parent as RectTransform;
+        if (subParent == null || !keyboardPresenter.TryGetVisibleBoundsInRect(subParent, out Rect visibleBounds))
+            return desiredCenter;
+
+        float halfExtent = ringLayout.GetSubRingHalfExtent();
+        float minX = visibleBounds.xMin + halfExtent;
+        float maxX = visibleBounds.xMax - halfExtent;
+        float minY = visibleBounds.yMin + halfExtent;
+        float maxY = visibleBounds.yMax - halfExtent;
+
+        float x = minX <= maxX ? Mathf.Clamp(desiredCenter.x, minX, maxX) : (minX + maxX) * 0.5f;
+        float y = minY <= maxY ? Mathf.Clamp(desiredCenter.y, minY, maxY) : (minY + maxY) * 0.5f;
+        return new Vector2(x, y);
     }
 
     private void ConfigureSubRingForRow(KanaRowEntry entry)
@@ -430,31 +591,12 @@ public class KanaRingController : MonoBehaviour
         }
     }
 
-    private void PositionSubRing(KanaRow row)
-    {
-        if (ringLayout == null || ringLayout.SubRingContainer == null)
-            return;
-
-        if (subRingAtCenter)
-        {
-            ringLayout.SubRingContainer.anchoredPosition = Vector2.zero;
-            return;
-        }
-
-        if (rowTriggerMap.TryGetValue(row, out KanaRowTrigger trigger) && trigger != null)
-        {
-            RectTransform rowRt = trigger.GetComponent<RectTransform>();
-            ringLayout.SubRingContainer.anchoredPosition = rowRt != null ? rowRt.anchoredPosition : Vector2.zero;
-        }
-    }
-
-    private void UpdateFlickSelection(Vector3 currentWorldPosition)
+    private void UpdateFlickSelection(Vector2 currentLocalPosition)
     {
         if (state != KanaInputState.FlickSelecting || !selectedRow.HasValue)
             return;
 
-        Vector2 currentLocal = ConvertHandWorldToLocal(currentWorldPosition);
-        Vector2 delta = currentLocal - grabStartLocalPosition;
+        Vector2 delta = currentLocalPosition - flickOriginLocalPosition;
 
         KanaFlickDirection nextDirection = KanaFlickDirectionResolver.Resolve(
             delta,
@@ -468,11 +610,21 @@ public class KanaRingController : MonoBehaviour
         RefreshCandidateSelectionFeedback();
     }
 
+    private bool IsWithinRingRotationZone(Vector2 handLocal)
+    {
+        if (ringLayout == null)
+            return false;
+
+        float dist = handLocal.magnitude;
+        float innerMin = ringLayout.CloseKeyDiameter * 0.5f + 4f;
+        float outerMax = ringLayout.MainRingRadius + ringLayout.RowKeyDiameter * 0.5f + rotationOuterMargin;
+        return dist >= innerMin && dist <= outerMax;
+    }
+
     private void UpdateClearAllHold()
     {
-        if (!IsActionHovered(KanaEditAction.ClearAll, inputHand))
+        if (!IsActionHovered(KanaEditAction.ClearAll, GetEffectiveHand()))
         {
-            // カーソルが外れたらキャンセル
             TransitionToReady();
             return;
         }
@@ -485,7 +637,7 @@ public class KanaRingController : MonoBehaviour
         if (progress >= 1f)
         {
             ExecuteEditAction(KanaEditAction.ClearAll);
-            // 連続発火を防ぐためRelease待ちへ
+            summonGuard.RequireOpenHandAfterTrackingLoss();
             CancelActiveOperation(requireOpenHand: true);
         }
     }
@@ -496,48 +648,48 @@ public class KanaRingController : MonoBehaviour
         {
             case KanaEditAction.Close:
                 state = KanaInputState.Closing;
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 keyboardPresenter?.Hide();
                 break;
 
             case KanaEditAction.Backspace:
                 textInputController?.Backspace();
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.Dakuten:
                 textInputController?.ToggleDakuten();
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.SmallKana:
                 textInputController?.ToggleSmallKana();
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.Space:
                 textInputController?.InsertSpace();
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.NewLine:
                 textInputController?.InsertNewLine();
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.Touten:
                 textInputController?.InsertText("、");
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.Kuten:
                 textInputController?.InsertText("。");
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
 
             case KanaEditAction.ClearAll:
                 textInputController?.ClearText();
-                PlayConfirmSE();
+                PlaySE(confirmSEKey);
                 break;
         }
     }
@@ -548,21 +700,31 @@ public class KanaRingController : MonoBehaviour
             return;
 
         textInputController?.InsertText(character);
-        PlayConfirmSE();
+        PlaySE(confirmSEKey);
     }
 
-    private void PlayConfirmSE()
+    private void PlaySE(string key)
     {
-        if (!string.IsNullOrEmpty(confirmSEKey) && SoundManager.Instance != null)
-            SoundManager.Instance.PlaySE(confirmSEKey);
+        if (!string.IsNullOrEmpty(key) && SoundManager.Instance != null)
+            SoundManager.Instance.PlaySE(key);
     }
 
-    private Vector2 ConvertHandWorldToLocal(Vector3 worldPosition)
+    private Vector2 ConvertHandWorldToSubRingParentLocal(Vector3 worldPosition)
     {
-        if (keyboardPresenter != null &&
-            keyboardPresenter.TryWorldToKeyboardLocal(worldPosition, out Vector2 localPos))
+        RectTransform subParent = ringLayout != null && ringLayout.SubRingContainer != null
+            ? ringLayout.SubRingContainer.parent as RectTransform
+            : null;
+
+        if (keyboardPresenter != null && subParent != null &&
+            keyboardPresenter.TryWorldToRectLocal(worldPosition, subParent, out Vector2 localPos))
         {
             return localPos;
+        }
+
+        if (keyboardPresenter != null &&
+            keyboardPresenter.TryWorldToKeyboardLocal(worldPosition, out Vector2 kbLocal))
+        {
+            return kbLocal;
         }
 
         Vector3 inv = transform.InverseTransformPoint(worldPosition);
@@ -648,7 +810,7 @@ public class KanaRingController : MonoBehaviour
     private void RefreshRowKeyVisuals()
     {
         bool selectingRow = state == KanaInputState.RowGrabbed || state == KanaInputState.FlickSelecting;
-        bool hideOthers = state == KanaInputState.FlickSelecting && subRingAtCenter;
+        KISHand effectiveHand = GetEffectiveHand();
 
         foreach (KeyValuePair<KanaRow, KanaRowTrigger> pair in rowTriggerMap)
         {
@@ -657,15 +819,18 @@ public class KanaRingController : MonoBehaviour
                 continue;
 
             bool isActiveRow = selectingRow && selectedRow.HasValue && pair.Key == selectedRow.Value;
-            bool isDimmed = (selectingRow && !isActiveRow) || state == KanaInputState.AwaitRelease || hideOthers;
-            bool isHovered = state == KanaInputState.Ready && trigger.IsHovering(inputHand);
+            bool isDimmed = (selectingRow && !isActiveRow) || state == KanaInputState.AwaitRelease;
+            bool isHovered = (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease) &&
+                             trigger.IsHovering(effectiveHand);
 
-            trigger.SetVisualState(isHovered, isActiveRow && !hideOthers, isDimmed);
+            trigger.SetVisualState(isHovered, isActiveRow, isDimmed);
         }
     }
 
     private void RefreshActionKeyVisuals()
     {
+        KISHand effectiveHand = GetEffectiveHand();
+
         foreach (KeyValuePair<KanaEditAction, KanaActionKeyTrigger> pair in actionTriggerMap)
         {
             KanaActionKeyTrigger trigger = pair.Value;
@@ -673,7 +838,7 @@ public class KanaRingController : MonoBehaviour
                 continue;
 
             bool isPressed = state == KanaInputState.ActionGrabbed && activeAction.HasValue && pair.Key == activeAction.Value;
-            bool isHovered = (state == KanaInputState.Ready || isPressed) && trigger.IsHovering(inputHand);
+            bool isHovered = (state == KanaInputState.Ready || isPressed) && trigger.IsHovering(effectiveHand);
             trigger.SetVisualState(isHovered, isPressed);
         }
     }
@@ -799,5 +964,31 @@ public class KanaRingController : MonoBehaviour
         }
 
         subscribed = false;
+    }
+
+    private void LogDiag(string message)
+    {
+        if (enableDiagnosticLogs)
+            Debug.Log($"[KanaRingController] {message}", this);
+    }
+
+    private void OnDrawGizmos()
+    {
+        if (!showDebugGizmos || state != KanaInputState.FlickSelecting || ringLayout == null || ringLayout.SubRingContainer == null)
+            return;
+
+        Transform parent = ringLayout.SubRingContainer.parent;
+        if (parent == null)
+            return;
+
+        Vector3 originWorld = parent.TransformPoint(new Vector3(flickOriginLocalPosition.x, flickOriginLocalPosition.y, 0f));
+        Vector3 handWorld = parent.TransformPoint(new Vector3(lastTrackedHandLocalPosition.x, lastTrackedHandLocalPosition.y, 0f));
+
+        Gizmos.color = Color.green;
+        Gizmos.DrawWireSphere(originWorld, 6f);
+        Gizmos.color = Color.yellow;
+        Gizmos.DrawLine(originWorld, handWorld);
+        Gizmos.color = Color.cyan;
+        Gizmos.DrawWireSphere(handWorld, 4f);
     }
 }

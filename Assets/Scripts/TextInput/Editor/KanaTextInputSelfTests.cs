@@ -95,6 +95,42 @@ public static class KanaTextInputSelfTests
         Assert(fittedCenter.x + 270f * fittedScale <= 240.1f, "Fitted right edge stays within parent bounds");
         Assert(fittedCenter.y + 140f * fittedScale <= 240.1f, "Fitted top edge stays within parent bounds");
 
+        // 5. Phase 2.6: 召喚直後の誤入力防止ガード
+        KanaSummonGuard guard = default;
+        guard.Begin(10f, 0.5f);
+        Assert(!guard.UpdateHandState(10.1f, true, true), "Guard locked while grabbing in cooldown");
+        Assert(!guard.UpdateHandState(10.2f, true, false), "Guard stays locked on open hand before cooldown");
+        Assert(!guard.UpdateHandState(10.3f, true, true), "Guard stays locked if re-grabbed before cooldown");
+        Assert(!guard.UpdateHandState(10.6f, true, true), "Guard stays locked after cooldown if still grabbing");
+        Assert(!guard.UpdateHandState(10.7f, false, false), "Guard never unlocks on tracking loss pseudo-release");
+        Assert(guard.UpdateHandState(10.8f, true, false), "Guard unlocks on tracked open hand after cooldown");
+        Assert(guard.CanAcceptNewGrab(10.8f, true), "Guard accepts new grab after unlock");
+
+        // 6. Phase 2.6: カメラ可視範囲∩Canvasでの入力欄回避配置
+        Rect camVisible = new Rect(-355f, -133f, 710f, 400f);
+        Rect canvasBounds = new Rect(-250f, -250f, 500f, 500f);
+        Rect effective = KanaRingLayoutMath.IntersectRects(canvasBounds, camVisible, camVisible);
+        Assert(Mathf.Abs(effective.yMin - (-133f)) < 0.1f && Mathf.Abs(effective.yMax - 250f) < 0.1f, "Camera/Canvas intersection");
+
+        Rect inputFieldRect = new Rect(-80f, 160f, 160f, 30f);
+        KanaRingLayoutMath.CalculatePlacementAroundInputField(
+            effective, inputFieldRect, new Vector2(-115f, -115f), new Vector2(215f, 115f),
+            12f, 14f, 0.65f, out Vector2 placedCenter, out float placedScale);
+        Assert(placedCenter.y + 115f * placedScale <= inputFieldRect.yMin + 0.1f, "Keyboard placed below inputField without overlap");
+        Assert(placedCenter.y - 115f * placedScale >= effective.yMin + 11.9f, "Keyboard bottom stays inside camera visible bounds");
+
+        // 7. Phase 2.6: メインリング回転ロジック（角度差分・デッドゾーン・慣性・即停止）
+        KanaRingRotationLogic rot = default;
+        rot.Reset(0f);
+        rot.BeginDrag(new Vector2(100f, 0f));
+        Assert(!rot.UpdateDrag(new Vector2(99.98f, 1f), Vector2.zero, 0.016f, 1.5f, 1.2f), "Rotation ignores tiny jitter below threshold");
+        Assert(rot.UpdateDrag(new Vector2(86.6f, 50f), Vector2.zero, 0.016f, 1.5f, 1.2f), "Rotation responds to clear angular motion");
+        Assert(rot.CurrentAngleDeg > 20f, "Rotation angle increases");
+        rot.EndDrag();
+        Assert(rot.HasInertia, "Rotation has inertia after drag");
+        rot.StopImmediately();
+        Assert(!rot.HasInertia && !rot.IsDragging, "StopImmediately clears inertia and drag");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");
