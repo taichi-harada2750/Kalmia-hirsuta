@@ -8,6 +8,8 @@ public class ScoreDisplay : MonoBehaviour
     public TMP_Text rankingText;
     [Tooltip("上位何件まで表示するか")]
     public int displayCount = 5;
+    [SerializeField, Tooltip("ScoreManager が使用する PlayerPrefs のゲーム識別キーです。")]
+    private string gameKey = "DualAimScores";
 
     void Start()
     {
@@ -18,7 +20,7 @@ public class ScoreDisplay : MonoBehaviour
     {
         if (rankingText == null) return;
 
-        List<int> scores = ScoreManager.LoadScores();
+        List<int> scores = ScoreManager.LoadScores(gameKey);
         rankingText.text = "Top Scores\n";
 
         if (scores.Count == 0)

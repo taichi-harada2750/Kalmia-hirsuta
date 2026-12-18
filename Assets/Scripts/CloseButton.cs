@@ -15,6 +15,10 @@ public class CloseButton : MonoBehaviour
     [Header("KIS Adapter")]
     public UnityUIOutputAdapter kisAdapter;
 
+    [Header("Interaction Lock")]
+    [Tooltip("かな文字盤などのグローバルUIロック中も、このUIだけは操作を許可します。")]
+    [SerializeField] private bool ignoreGlobalInteractionLock;
+
     private bool blockInteraction = false;
     private bool isHovering = false;
     private string hoveringHand = "";
@@ -28,8 +32,16 @@ public class CloseButton : MonoBehaviour
         if (kisAdapter == null) kisAdapter = FindObjectOfType<UnityUIOutputAdapter>();
     }
 
+    private bool IsInteractionBlocked()
+    {
+        return blockInteraction ||
+            (!ignoreGlobalInteractionLock && UIInteractionLock.IsLocked);
+    }
+
     void Update()
     {
+        if (IsInteractionBlocked()) return;
+
         // Escキー対応
         if (Input.GetKeyDown(KeyCode.Escape))
         {
@@ -50,14 +62,14 @@ public class CloseButton : MonoBehaviour
         }
 
         // 通常Hover+Grab操作（ブロック中は無効）
-        if (blockInteraction) return;
+        if (IsInteractionBlocked()) return;
 
         // KISのイベント駆動になったためUpdate内での直接のGrab判定処理は削除
     }
 
     void OnTriggerEnter(Collider other)
     {
-        if (blockInteraction) return;
+        if (IsInteractionBlocked()) return;
 
         if (other.name.Contains("Right"))
         {
@@ -81,7 +93,7 @@ public class CloseButton : MonoBehaviour
 
     void OnTriggerStay(Collider other)
     {
-        if (blockInteraction) return;
+        if (IsInteractionBlocked()) return;
 
         if (!isHovering)
         {
@@ -95,7 +107,7 @@ public class CloseButton : MonoBehaviour
 
     void OnTriggerExit(Collider other)
     {
-        if (blockInteraction) return;
+        if (IsInteractionBlocked()) return;
 
         if (other.name.Contains(hoveringHand))
         {
@@ -108,16 +120,20 @@ public class CloseButton : MonoBehaviour
     void OnEnable()
     {
         if (kisAdapter != null) kisAdapter.OnGrabDetected += HandleGrab;
+        UIInteractionLock.OnLockStateChanged += HandleLockStateChanged;
     }
 
     void OnDisable()
     {
         if (kisAdapter != null) kisAdapter.OnGrabDetected -= HandleGrab;
+        UIInteractionLock.OnLockStateChanged -= HandleLockStateChanged;
+        isHovering = false;
+        hoveringHand = "";
     }
 
     private void HandleGrab(Vector3 grabPos)
     {
-        if (blockInteraction) return;
+        if (IsInteractionBlocked()) return;
 
         bool isPhysicallyTouching = isHovering;
         Collider myCollider = GetComponent<Collider>();
@@ -144,4 +160,14 @@ public class CloseButton : MonoBehaviour
     public void Allow() => blockInteraction = false;
     public void SetBlocked(bool blocked) => blockInteraction = blocked;
     public bool IsBlocked => blockInteraction;
+
+    private void HandleLockStateChanged(bool locked)
+    {
+        if (!locked || ignoreGlobalInteractionLock)
+            return;
+
+        isHovering = false;
+        hoveringHand = "";
+        effect?.SetHover(false);
+    }
 }

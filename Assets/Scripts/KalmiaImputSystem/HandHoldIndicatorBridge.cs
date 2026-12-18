@@ -8,6 +8,7 @@ public class HandHoldIndicatorBridge : MonoBehaviour
     [SerializeField] private KISManager kisManager;
     [SerializeField] private UnityUIOutputAdapter outputAdapter;
     [SerializeField] private KISHand hand = KISHand.Right;
+    [SerializeField] private HandIndicatorManager indicatorManager;
 
     [Header("Indicator")]
     [SerializeField] private HandHoldIndicator indicator;
@@ -17,6 +18,9 @@ public class HandHoldIndicatorBridge : MonoBehaviour
     [SerializeField] private Transform handPointer;
     [Tooltip("HandPointerから下方向へずらす表示オフセット。UIではCanvas親のローカル座標です。")]
     [SerializeField] private Vector3 positionOffset = new Vector3(0f, -40f, 0f);
+    [SerializeField] private bool useHandSpecificOffsets;
+    [SerializeField] private Vector3 leftPositionOffset = new Vector3(0f, -40f, 0f);
+    [SerializeField] private Vector3 rightPositionOffset = new Vector3(0f, -40f, 0f);
     [SerializeField] private RectTransform indicatorRect;
     [SerializeField] private Canvas targetCanvas;
 
@@ -24,6 +28,7 @@ public class HandHoldIndicatorBridge : MonoBehaviour
     private bool grabActive;
     private bool holdNotified;
     private bool hasState;
+    private bool suppressUntilNextGrab;
     private Vector3 lastKisPosition;
 
     private void OnEnable()
@@ -44,6 +49,9 @@ public class HandHoldIndicatorBridge : MonoBehaviour
             outputAdapter.OnHoldDetectedWithHand += HandleHold;
             outputAdapter.OnReleaseDetectedWithHand += HandleRelease;
         }
+
+        if (indicatorManager != null)
+            indicatorManager.OnConfigurationChanged += HandleIndicatorConfigurationChanged;
 
         subscribed = true;
         ResetIndicator();
@@ -66,6 +74,9 @@ public class HandHoldIndicatorBridge : MonoBehaviour
             outputAdapter.OnReleaseDetectedWithHand -= HandleRelease;
         }
 
+        if (indicatorManager != null)
+            indicatorManager.OnConfigurationChanged -= HandleIndicatorConfigurationChanged;
+
         subscribed = false;
         ResetIndicator();
     }
@@ -74,9 +85,14 @@ public class HandHoldIndicatorBridge : MonoBehaviour
     {
         // KISの状態を表示するだけで、ここでは経過時間を計測しない。
         // HandPointerが非表示でもTransformの座標は追従対象として利用する。
-        if (hasState && grabActive)
+        if (hasState && grabActive && !suppressUntilNextGrab && CanDisplay())
         {
-            ApplyPosition(GetFollowPosition());
+            if (!TryGetFollowPosition(out Vector3 followPosition) ||
+                !ApplyPosition(followPosition))
+            {
+                suppressUntilNextGrab = true;
+                ResetIndicator();
+            }
         }
     }
 
@@ -85,11 +101,17 @@ public class HandHoldIndicatorBridge : MonoBehaviour
         if (data.hand != hand)
             return;
 
+        suppressUntilNextGrab = false;
         grabActive = true;
         holdNotified = false;
         hasState = true;
         lastKisPosition = data.position;
-        ApplyPosition(GetFollowPosition());
+        if (!CanDisplay() || !TryGetFollowPosition(out Vector3 followPosition) ||
+            !ApplyPosition(followPosition))
+        {
+            suppressUntilNextGrab = true;
+            ResetIndicator();
+        }
     }
 
     private void HandleHold(HandData data)
@@ -101,8 +123,16 @@ public class HandHoldIndicatorBridge : MonoBehaviour
         holdNotified = true;
         hasState = true;
         lastKisPosition = data.position;
-        ApplyPosition(GetFollowPosition());
-        indicator?.OnHold();
+        if (CanDisplay() && TryGetFollowPosition(out Vector3 followPosition) &&
+            ApplyPosition(followPosition))
+        {
+            indicator?.OnHold();
+        }
+        else
+        {
+            suppressUntilNextGrab = true;
+            ResetIndicator();
+        }
     }
 
     private void HandleRelease(HandData data)
@@ -120,7 +150,6 @@ public class HandHoldIndicatorBridge : MonoBehaviour
 
         hasState = true;
         lastKisPosition = state.position;
-        ApplyPosition(GetFollowPosition());
 
         if (!state.isTracked || !state.isGrabbing)
         {
@@ -130,8 +159,20 @@ public class HandHoldIndicatorBridge : MonoBehaviour
             {
                 ResetIndicator();
             }
+            suppressUntilNextGrab = false;
             return;
         }
+
+        if (!CanDisplay() || !TryGetFollowPosition(out Vector3 followPosition) ||
+            !ApplyPosition(followPosition))
+        {
+            suppressUntilNextGrab = true;
+            ResetIndicator();
+            return;
+        }
+
+        if (suppressUntilNextGrab)
+            return;
 
         if (!grabActive)
         {
@@ -168,11 +209,25 @@ public class HandHoldIndicatorBridge : MonoBehaviour
         if (kisManager == null)
             kisManager = FindObjectOfType<KISManager>();
 
+        if (indicatorManager == null)
+            indicatorManager = FindObjectOfType<HandIndicatorManager>();
+
         if (indicatorRect == null && indicator != null)
             indicatorRect = indicator.GetComponent<RectTransform>();
 
         if (targetCanvas == null && indicatorRect != null)
             targetCanvas = indicatorRect.GetComponentInParent<Canvas>();
+    }
+
+    private void HandleIndicatorConfigurationChanged()
+    {
+        suppressUntilNextGrab = true;
+        ResetIndicator();
+    }
+
+    private bool CanDisplay()
+    {
+        return indicatorManager == null || indicatorManager.CanShow;
     }
 
     private void ResetIndicator()
@@ -183,51 +238,84 @@ public class HandHoldIndicatorBridge : MonoBehaviour
         indicator?.OnRelease();
     }
 
-    private Vector3 GetFollowPosition()
+    private bool TryGetFollowPosition(out Vector3 followPosition)
     {
-        return handPointer != null ? handPointer.position : lastKisPosition;
+        if (indicatorManager != null)
+        {
+            Transform cursor = indicatorManager.GetCursorTarget(hand);
+            if (cursor == null || !cursor.gameObject.activeInHierarchy)
+            {
+                followPosition = Vector3.zero;
+                return false;
+            }
+
+            followPosition = cursor.position;
+            return true;
+        }
+
+        if (handPointer != null)
+        {
+            if (!handPointer.gameObject.activeInHierarchy)
+            {
+                followPosition = Vector3.zero;
+                return false;
+            }
+
+            followPosition = handPointer.position;
+            return true;
+        }
+
+        followPosition = lastKisPosition;
+        return true;
     }
 
-    private void ApplyPosition(Vector3 worldPosition)
+    private bool ApplyPosition(Vector3 worldPosition)
     {
         if (indicatorRect == null)
         {
-            transform.position = worldPosition + positionOffset;
-            return;
+            transform.position = worldPosition + GetPositionOffset();
+            return true;
         }
 
         if (targetCanvas == null)
         {
-            indicatorRect.position = worldPosition + positionOffset;
-            return;
+            indicatorRect.position = worldPosition + GetPositionOffset();
+            return true;
         }
 
         RectTransform parent = indicatorRect.parent as RectTransform;
         if (parent == null)
         {
-            indicatorRect.position = worldPosition + positionOffset;
-            return;
+            indicatorRect.position = worldPosition + GetPositionOffset();
+            return true;
         }
 
+        Camera sourceCamera = Camera.main;
         Camera eventCamera = targetCanvas.renderMode == RenderMode.ScreenSpaceOverlay
             ? null
-            : targetCanvas.worldCamera != null ? targetCanvas.worldCamera : Camera.main;
-        Vector2 screenPosition = ToScreenPosition(worldPosition, eventCamera);
+            : targetCanvas.worldCamera != null ? targetCanvas.worldCamera : sourceCamera;
+
+        if (sourceCamera == null)
+            return false;
+
+        Vector2 screenPosition = sourceCamera.WorldToScreenPoint(worldPosition);
 
         if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
             parent, screenPosition, eventCamera, out Vector2 localPosition))
         {
             indicatorRect.anchoredPosition = localPosition +
-                new Vector2(positionOffset.x, positionOffset.y);
+                new Vector2(GetPositionOffset().x, GetPositionOffset().y);
+            return true;
         }
+
+        return false;
     }
 
-    private static Vector2 ToScreenPosition(Vector3 worldPosition, Camera eventCamera)
+    private Vector3 GetPositionOffset()
     {
-        // Screen Space OverlayではKISのUI座標が既に画面座標として扱える。
-        if (eventCamera == null)
-            return new Vector2(worldPosition.x, worldPosition.y);
+        if (!useHandSpecificOffsets)
+            return positionOffset;
 
-        return eventCamera.WorldToScreenPoint(worldPosition);
+        return hand == KISHand.Left ? leftPositionOffset : rightPositionOffset;
     }
 }

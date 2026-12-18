@@ -14,6 +14,12 @@ namespace FluidSlime
         public TMP_Text resultText;
         public TMP_Text scoreText;
         public TMP_Text massText; // 現在の質量表示用
+        [Tooltip("Fluid Slime 用（gameKey: FluidSlimeScores）のランキング表示。未設定でもゲーム進行には影響しません。")]
+        [SerializeField] private ScoreDisplay rankingDisplay;
+
+        [Header("プレイ中に非表示にする手カーソル")]
+        [SerializeField] private SpriteRenderer leftHandCursor;
+        [SerializeField] private SpriteRenderer rightHandCursor;
 
         [Header("ゲーム設定")]
         public float gameTime = 30f;
@@ -28,13 +34,22 @@ namespace FluidSlime
         public bool IsGameRunning { get; private set; } = false;
         private Coroutine spawnCoroutine;
         private bool hasStartedApp = false;
+        private bool cursorVisibilityOverridden;
+        private bool leftCursorWasVisible;
+        private bool rightCursorWasVisible;
 
         public static FluidSlimeApp Instance { get; private set; }
 
         void Awake()
         {
             if (Instance == null) Instance = this;
-            else Destroy(gameObject);
+            else
+            {
+                Destroy(gameObject);
+                return;
+            }
+
+            ResolveHandCursors();
         }
 
         void Start()
@@ -43,6 +58,16 @@ namespace FluidSlime
             {
                 StartApp();
             }
+        }
+
+        private void OnDisable()
+        {
+            RestoreHandCursorVisibility();
+        }
+
+        private void OnDestroy()
+        {
+            RestoreHandCursorVisibility();
         }
 
         public void ExtendTimer(float amount)
@@ -67,6 +92,8 @@ namespace FluidSlime
             }
             if (scoreText != null) scoreText.text = "Score: 0";
             if (massText != null) massText.text = "Mass: -";
+            RestoreHandCursorVisibility();
+            RefreshRanking();
         }
 
         void Update()
@@ -128,6 +155,7 @@ namespace FluidSlime
 
             timeRemaining = gameTime;
             IsGameRunning = true;
+            SetHandCursorVisibilityForGameplay(false);
             timerText.gameObject.SetActive(true);
 
             spawnCoroutine = StartCoroutine(SpawnRoutine());
@@ -147,6 +175,7 @@ namespace FluidSlime
             }
 
             IsGameRunning = false;
+            RestoreHandCursorVisibility();
             timerText.gameObject.SetActive(false);
             if (spawnCoroutine != null) StopCoroutine(spawnCoroutine);
 
@@ -256,6 +285,57 @@ namespace FluidSlime
         {
             int finalScore = SortGameManager.Instance != null ? SortGameManager.Instance.GetScore() : 0;
             ScoreManager.SaveScore(finalScore, "FluidSlimeScores");
+            RefreshRanking();
+        }
+
+        private void RefreshRanking()
+        {
+            if (rankingDisplay != null) rankingDisplay.UpdateRanking();
+        }
+
+        private void SetHandCursorVisibilityForGameplay(bool visible)
+        {
+            if (visible)
+            {
+                RestoreHandCursorVisibility();
+                return;
+            }
+            if (cursorVisibilityOverridden) return;
+
+            cursorVisibilityOverridden = true;
+            if (leftHandCursor != null)
+            {
+                leftCursorWasVisible = leftHandCursor.enabled;
+                leftHandCursor.enabled = false;
+            }
+            if (rightHandCursor != null)
+            {
+                rightCursorWasVisible = rightHandCursor.enabled;
+                rightHandCursor.enabled = false;
+            }
+        }
+
+        private void RestoreHandCursorVisibility()
+        {
+            if (!cursorVisibilityOverridden) return;
+            if (leftHandCursor != null) leftHandCursor.enabled = leftCursorWasVisible;
+            if (rightHandCursor != null) rightHandCursor.enabled = rightCursorWasVisible;
+            cursorVisibilityOverridden = false;
+        }
+
+        // Inspector での明示指定を優先し、未設定時だけ Fluid Slime 配下の専用カーソルを補完する。
+        private void ResolveHandCursors()
+        {
+            if (leftHandCursor != null && rightHandCursor != null) return;
+
+            Transform appRoot = transform.parent != null ? transform.parent : transform;
+            PalmCursorManager cursorManager = appRoot.GetComponentInChildren<PalmCursorManager>(true);
+            if (cursorManager == null) return;
+
+            if (leftHandCursor == null && cursorManager.uiCursorLeft != null)
+                leftHandCursor = cursorManager.uiCursorLeft.GetComponent<SpriteRenderer>();
+            if (rightHandCursor == null && cursorManager.uiCursorRight != null)
+                rightHandCursor = cursorManager.uiCursorRight.GetComponent<SpriteRenderer>();
         }
 
         void ClearExistingTargets()

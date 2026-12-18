@@ -10,11 +10,20 @@ public class SummonTrigger : MonoBehaviour
     [Header("KIS Adapter")]
     public UnityUIOutputAdapter kisAdapter;
 
+    [Header("Interaction Lock")]
+    [Tooltip("かな文字盤などのグローバルUIロック中も、このUIだけは操作を許可します。")]
+    [SerializeField] private bool ignoreGlobalInteractionLock;
+
     private bool isHandInside = false;
     private string hoveringHand = ""; // "Left" または "Right"
 
     private float inputBlockTimer = 0f;
     public float inputBlockDuration = 0.6f;
+
+    private bool CanReceiveInteraction()
+    {
+        return ignoreGlobalInteractionLock || !UIInteractionLock.IsLocked;
+    }
 
     void Awake()
     {
@@ -23,6 +32,8 @@ public class SummonTrigger : MonoBehaviour
 
     void OnTriggerEnter(Collider other)
     {
+        if (!CanReceiveInteraction()) return;
+
         if (other.name.Contains("Right"))
         {
             isHandInside = true;
@@ -45,6 +56,8 @@ public class SummonTrigger : MonoBehaviour
 
     void OnTriggerStay(Collider other)
     {
+        if (!CanReceiveInteraction()) return;
+
         if (!isHandInside)
         {
             if (other.name.Contains("Right") || other.name.Contains("Left") || other.name.Contains("Mouse"))
@@ -70,15 +83,20 @@ public class SummonTrigger : MonoBehaviour
     void OnEnable()
     {
         if (kisAdapter != null) kisAdapter.OnGrabDetected += HandleGrab;
+        UIInteractionLock.OnLockStateChanged += HandleLockStateChanged;
     }
 
     void OnDisable()
     {
         if (kisAdapter != null) kisAdapter.OnGrabDetected -= HandleGrab;
+        UIInteractionLock.OnLockStateChanged -= HandleLockStateChanged;
+        isHandInside = false;
+        hoveringHand = "";
     }
 
     private void HandleGrab(Vector3 grabPos)
     {
+        if (!CanReceiveInteraction()) return;
         if (inputBlockTimer > 0f) return;
 
         // UnityのSetActive時におけるColliderのOnTriggerEnter発火漏れを防ぐため、
@@ -108,6 +126,8 @@ public class SummonTrigger : MonoBehaviour
 
     void Update()
     {
+        if (!CanReceiveInteraction()) return;
+
         if (inputBlockTimer > 0f)
         {
             inputBlockTimer -= Time.deltaTime;
@@ -178,5 +198,14 @@ public class SummonTrigger : MonoBehaviour
     public void BlockInputForSeconds(float seconds)
     {
         inputBlockTimer = seconds;
+    }
+
+    private void HandleLockStateChanged(bool locked)
+    {
+        if (!locked || ignoreGlobalInteractionLock)
+            return;
+
+        isHandInside = false;
+        hoveringHand = "";
     }
 }

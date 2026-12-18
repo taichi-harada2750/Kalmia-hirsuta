@@ -10,6 +10,7 @@ public class AppCloseController : MonoBehaviour
     public GameObject gameCursorGroup;      // ゲーム用カーソル（L/Rセット）
     public GameObject ringUI;               // UIリング本体
     public GameObject uiCursorGroup;        // UI操作用カーソル（L/Rセット）
+    public HandIndicatorManager handIndicatorManager;
 
     [Header("制御")]
     public bool blockClose = false;         // クローズ禁止状態
@@ -47,6 +48,8 @@ public void CloseApp()
     }
 
     Debug.Log("[AppCloseController] CloseApp() 開始");
+
+    ReleaseHandIndicatorOwner();
 
     if (appWindow != null) appWindow.SetActive(false);
     if (gameCursorGroup != null) gameCursorGroup.SetActive(false);
@@ -103,7 +106,9 @@ private IEnumerator DeactivateSelf()
 
 private IEnumerator CloseSequence()
 {
-    appWindow.SetActive(false);
+    ReleaseHandIndicatorOwner();
+
+    appWindow?.SetActive(false);
     gameCursorGroup?.SetActive(false);
 
     yield return null; // フレームを跨いで確実に状態反映
@@ -126,6 +131,14 @@ private IEnumerator CloseSequence()
 
     yield return null;
     gameObject.SetActive(false); // 最後に無効化
+}
+
+private void ReleaseHandIndicatorOwner()
+{
+    if (handIndicatorManager == null)
+        handIndicatorManager = FindObjectOfType<HandIndicatorManager>();
+
+    handIndicatorManager?.ReleaseActiveOwner();
 }
 
 

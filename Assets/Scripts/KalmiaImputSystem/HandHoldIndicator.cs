@@ -24,16 +24,28 @@ public class HandHoldIndicator : MonoBehaviour
 
     private State state = State.Hidden;
     private float completedAt;
+    private bool configurationWarningShown;
 
     private void Awake()
     {
-        canvasGroup.interactable = false;
-        canvasGroup.blocksRaycasts = false;
+        if (canvasGroup == null)
+            canvasGroup = GetComponent<CanvasGroup>();
+
+        if (canvasGroup != null)
+        {
+            canvasGroup.interactable = false;
+            canvasGroup.blocksRaycasts = false;
+        }
+
+        WarnIfUnconfigured();
         ResetIndicator();
     }
 
     public void SetProgress(float progress, float elapsed)
     {
+        if (!IsConfigured())
+            return;
+
         if (state == State.Completed ||
             state == State.Holding)
             return;
@@ -56,6 +68,9 @@ public class HandHoldIndicator : MonoBehaviour
 
     public void OnHold()
     {
+        if (!IsConfigured())
+            return;
+
         state = State.Completed;
         completedAt = Time.unscaledTime;
 
@@ -86,10 +101,38 @@ public class HandHoldIndicator : MonoBehaviour
     private void ResetIndicator()
     {
         state = State.Hidden;
-        canvasGroup.alpha = 0f;
+        if (canvasGroup != null)
+            canvasGroup.alpha = 0f;
 
-        progressTrack.SetActive(false);
-        holdMarker.SetActive(false);
-        progressFill.fillAmount = 0f;
+        if (progressTrack != null)
+            progressTrack.SetActive(false);
+        if (holdMarker != null)
+            holdMarker.SetActive(false);
+        if (progressFill != null)
+            progressFill.fillAmount = 0f;
+    }
+
+    private bool IsConfigured()
+    {
+        bool configured = canvasGroup != null && progressFill != null &&
+            progressTrack != null && holdMarker != null;
+        if (!configured)
+            WarnIfUnconfigured();
+        return configured;
+    }
+
+    private void WarnIfUnconfigured()
+    {
+        if (configurationWarningShown || IsConfiguredWithoutWarning())
+            return;
+
+        configurationWarningShown = true;
+        Debug.LogWarning("[HandHoldIndicator] CanvasGroup、ProgressFill、ProgressTrack、HoldMarkerの参照が不足しています。", this);
+    }
+
+    private bool IsConfiguredWithoutWarning()
+    {
+        return canvasGroup != null && progressFill != null &&
+            progressTrack != null && holdMarker != null;
     }
 }

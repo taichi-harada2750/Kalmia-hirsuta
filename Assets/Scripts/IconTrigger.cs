@@ -18,6 +18,10 @@ public class IconTrigger : MonoBehaviour
     [Header("KIS Adapter")]
     public UnityUIOutputAdapter kisAdapter;
 
+    [Header("Interaction Lock")]
+    [Tooltip("かな文字盤などのグローバルUIロック中も、このUIだけは操作を許可します。")]
+    public bool ignoreGlobalInteractionLock = false;
+
     private bool hasEnteredSinceSummon = false;
     private bool hasBeenReleased = false;
 
@@ -29,8 +33,15 @@ public class IconTrigger : MonoBehaviour
         if (kisAdapter == null) kisAdapter = FindObjectOfType<UnityUIOutputAdapter>();
     }
 
+    private bool CanReceiveInteraction()
+    {
+        return ignoreGlobalInteractionLock || !UIInteractionLock.IsLocked;
+    }
+
     void OnTriggerEnter(Collider other)
     {
+        if (!CanReceiveInteraction()) return;
+
         if (other.name.Contains("Right") || other.name.Contains("Left") || other.name.Contains("Mouse"))
         {
             if (other.name.Contains("Right")) hoveringHand = "Right";
@@ -46,6 +57,8 @@ public class IconTrigger : MonoBehaviour
 
     void OnTriggerStay(Collider other)
     {
+        if (!CanReceiveInteraction()) return;
+
         if (!isHovering && (other.name.Contains("Right") || other.name.Contains("Left") || other.name.Contains("Mouse")))
         {
             if (other.name.Contains("Right")) hoveringHand = "Right";
@@ -70,11 +83,13 @@ public class IconTrigger : MonoBehaviour
     void OnEnable()
     {
         if (kisAdapter != null) kisAdapter.OnGrabDetected += HandleGrab;
+        UIInteractionLock.OnLockStateChanged += HandleLockStateChanged;
     }
 
     void OnDisable()
     {
         if (kisAdapter != null) kisAdapter.OnGrabDetected -= HandleGrab;
+        UIInteractionLock.OnLockStateChanged -= HandleLockStateChanged;
         isHovering = false;
         hoveringHand = "";
         hasEnteredSinceSummon = false;
@@ -83,6 +98,8 @@ public class IconTrigger : MonoBehaviour
 
     private void HandleGrab(Vector3 grabPos)
     {
+        if (!CanReceiveInteraction()) return;
+
         bool isPhysicallyTouching = isHovering;
         Collider myCollider = GetComponent<Collider>();
         
@@ -121,6 +138,7 @@ public class IconTrigger : MonoBehaviour
 
     void Update()
     {
+        if (!CanReceiveInteraction()) return;
         if (!isHovering) return;
 
         // KIS導入前の「握ったままアイコンに触れると即座にクリックされる」挙動の復元
@@ -167,5 +185,17 @@ public class IconTrigger : MonoBehaviour
         {
             HandleGrab(currentPos);
         }
+    }
+
+    private void HandleLockStateChanged(bool locked)
+    {
+        if (!locked || ignoreGlobalInteractionLock)
+            return;
+
+        isHovering = false;
+        hoveringHand = "";
+        hasEnteredSinceSummon = false;
+        hasBeenReleased = false;
+        effect?.SetHover(false);
     }
 }
