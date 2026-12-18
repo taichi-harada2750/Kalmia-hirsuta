@@ -6,13 +6,20 @@ public class TextInputController : MonoBehaviour
     [SerializeField]
     private TMP_InputField inputField;
 
+    public TMP_InputField InputField => inputField;
+
+    public void SetInputField(TMP_InputField target)
+    {
+        inputField = target;
+    }
+
     public void InsertText(string value)
     {
         if (inputField == null ||
             string.IsNullOrEmpty(value))
             return;
 
-        string current = inputField.text;
+        string current = inputField.text ?? string.Empty;
 
         int anchor = inputField.selectionStringAnchorPosition;
         int focus = inputField.selectionStringFocusPosition;
@@ -40,7 +47,7 @@ public class TextInputController : MonoBehaviour
         if (inputField == null)
             return;
 
-        string current = inputField.text;
+        string current = inputField.text ?? string.Empty;
 
         int anchor = inputField.selectionStringAnchorPosition;
         int focus = inputField.selectionStringFocusPosition;
@@ -79,6 +86,47 @@ public class TextInputController : MonoBehaviour
     public void InsertNewLine()
     {
         InsertText("\n");
+    }
+
+    public void InsertSpace()
+    {
+        InsertText(" ");
+    }
+
+    public void ToggleDakuten()
+    {
+        if (inputField == null)
+            return;
+
+        string current = inputField.text ?? string.Empty;
+        int anchor = Mathf.Clamp(inputField.selectionStringAnchorPosition, 0, current.Length);
+        int focus = Mathf.Clamp(inputField.selectionStringFocusPosition, 0, current.Length);
+
+        if (KanaTextTransformer.TryToggleDakutenAtCaret(
+                current, anchor, focus, out string updated, out int newCaret))
+        {
+            inputField.text = updated;
+            inputField.selectionStringAnchorPosition = newCaret;
+            inputField.selectionStringFocusPosition = newCaret;
+        }
+    }
+
+    public void ToggleSmallKana()
+    {
+        if (inputField == null)
+            return;
+
+        string current = inputField.text ?? string.Empty;
+        int anchor = Mathf.Clamp(inputField.selectionStringAnchorPosition, 0, current.Length);
+        int focus = Mathf.Clamp(inputField.selectionStringFocusPosition, 0, current.Length);
+
+        if (KanaTextTransformer.TryToggleSmallKanaAtCaret(
+                current, anchor, focus, out string updated, out int newCaret))
+        {
+            inputField.text = updated;
+            inputField.selectionStringAnchorPosition = newCaret;
+            inputField.selectionStringFocusPosition = newCaret;
+        }
     }
 
     public void ClearText()

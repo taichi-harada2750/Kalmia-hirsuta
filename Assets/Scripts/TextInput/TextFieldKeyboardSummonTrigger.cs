@@ -13,6 +13,8 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
 {
     [Header("Text Input")]
     [SerializeField] private TMP_InputField inputField;
+    [Tooltip("この入力欄に紐付くTextInputController。未指定時は同一オブジェクトまたは親から解決します。")]
+    [SerializeField] private TextInputController textInputController;
 
     [Header("KIS")]
     [SerializeField] private UnityUIOutputAdapter kisAdapter;
@@ -28,10 +30,7 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
 
     private void Awake()
     {
-        if (inputField == null)
-            inputField = GetComponent<TMP_InputField>();
-        if (kisAdapter == null)
-            kisAdapter = FindObjectOfType<UnityUIOutputAdapter>();
+        ResolveReferences();
     }
 
     private void OnEnable()
@@ -39,8 +38,7 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
         if (subscribed)
             return;
 
-        if (kisAdapter == null)
-            kisAdapter = FindObjectOfType<UnityUIOutputAdapter>();
+        ResolveReferences();
 
         if (kisAdapter != null)
         {
@@ -92,7 +90,7 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
 
     private void HandleHold(HandData data)
     {
-        if (data.hand != summonHand || summonAttemptedDuringCurrentGrab)
+        if (data.hand != summonHand || !data.isTracked || summonAttemptedDuringCurrentGrab)
             return;
 
         // HoldイベントはKISがGrabごとに一度だけ送るが、ここでも同一Grabの再召喚を防ぐ。
@@ -110,7 +108,10 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
             return;
         }
 
-        keyboardPresenter.Show(data.position);
+        if (textInputController != null && inputField != null && textInputController.InputField != inputField)
+            textInputController.SetInputField(inputField);
+
+        keyboardPresenter.Show(data.position, textInputController);
     }
 
     private void HandleRelease(HandData data)
@@ -123,6 +124,18 @@ public class TextFieldKeyboardSummonTrigger : MonoBehaviour
     {
         if (locked)
             hoveringPointerIds.Clear();
+    }
+
+    private void ResolveReferences()
+    {
+        if (inputField == null)
+            inputField = GetComponent<TMP_InputField>();
+        if (textInputController == null)
+            textInputController = GetComponent<TextInputController>();
+        if (textInputController == null)
+            textInputController = GetComponentInParent<TextInputController>();
+        if (kisAdapter == null)
+            kisAdapter = FindObjectOfType<UnityUIOutputAdapter>();
     }
 
     private void TrackPointerEnter(Collider other)

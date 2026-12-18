@@ -1,0 +1,612 @@
+using System;
+using System.Collections.Generic;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
+
+/// <summary>
+/// KanaRingLayoutによって自動生成されたオブジェクトを識別するためのマーカーです。
+/// 手動配置オブジェクトを誤って削除しないために使用します。
+/// </summary>
+public class KanaGeneratedKeyMarker : MonoBehaviour
+{
+    [SerializeField] private string keyId;
+
+    public string KeyId => keyId;
+
+    public void SetKeyId(string id)
+    {
+        keyId = id;
+    }
+}
+
+/// <summary>
+/// かな文字盤のメインリング（10行）、中央「閉じる」キー、共通サブリング（5候補）、
+/// およびリング外の編集キー群を共通テンプレート/Prefabから自動生成し、円形配置します。
+/// </summary>
+public class KanaRingLayout : MonoBehaviour
+{
+    [Header("Containers")]
+    [SerializeField] private RectTransform mainRingContainer;
+    [SerializeField] private RectTransform subRingContainer;
+    [SerializeField] private RectTransform editKeysContainer;
+
+    [Header("Common Prefabs (Optional)")]
+    [Tooltip("未指定時は白基調・角丸の共通テンプレートを自動生成します。")]
+    [SerializeField] private GameObject rowKeyPrefab;
+    [SerializeField] private GameObject candidateKeyPrefab;
+    [SerializeField] private GameObject editKeyPrefab;
+    [SerializeField] private GameObject closeKeyPrefab;
+
+    [Header("Typography & Style (Fallback Template)")]
+    [SerializeField] private TMP_FontAsset fontAsset;
+    [SerializeField] private Sprite keyBackgroundSprite;
+    [SerializeField] private float rowFontSize = 20f;
+    [SerializeField] private float candidateFontSize = 22f;
+    [SerializeField] private float editFontSize = 13f;
+    [SerializeField] private float closeFontSize = 14f;
+
+    [Header("Main Ring Geometry (Canvas Local Units)")]
+    [Tooltip("メインリング半径 R。10キー時の隣接中心間距離は 2*R*sin(pi/10) ≈ 0.618*R。")]
+    [SerializeField] private float mainRingRadius = 112f;
+    [Tooltip("開始角度（度）。0度で上を「あ」、時計回りに配置します。")]
+    [SerializeField] private float startAngleDeg = 0f;
+    [SerializeField] private float rowKeyDiameter = 54f;
+    [SerializeField] private float closeKeyDiameter = 56f;
+
+    [Header("Sub Ring Geometry (Canvas Local Units)")]
+    [SerializeField] private float subRingRadius = 68f;
+    [SerializeField] private float candidateKeyDiameter = 52f;
+
+    [Header("Edit Panel Geometry (Canvas Local Units)")]
+    [Tooltip("リング外に配置する編集キー群の左上基準オフセット。")]
+    [SerializeField] private Vector2 editPanelOffset = new Vector2(178f, 78f);
+    [SerializeField] private Vector2 editKeySize = new Vector2(56f, 40f);
+    [SerializeField] private Vector2 editKeySpacing = new Vector2(8f, 10f);
+    [SerializeField] private int editColumns = 2;
+
+    [Header("Collider")]
+    [Tooltip("視覚サイズに対するColliderの増減余白（0で視覚領域と完全一致）。")]
+    [SerializeField] private float colliderPadding = 0f;
+    [SerializeField] private float colliderDepth = 15f;
+
+    private readonly List<KanaRowTrigger> rowTriggers = new List<KanaRowTrigger>();
+    private readonly List<KanaCharacterView> candidateViews = new List<KanaCharacterView>();
+    private readonly List<KanaActionKeyTrigger> actionTriggers = new List<KanaActionKeyTrigger>();
+
+    public IReadOnlyList<KanaRowTrigger> RowTriggers => rowTriggers;
+    public IReadOnlyList<KanaCharacterView> CandidateViews => candidateViews;
+    public IReadOnlyList<KanaActionKeyTrigger> ActionTriggers => actionTriggers;
+    public RectTransform MainRingContainer => mainRingContainer;
+    public RectTransform SubRingContainer => subRingContainer;
+    public RectTransform EditKeysContainer => editKeysContainer;
+
+    public float MainRingRadius => mainRingRadius;
+    public float StartAngleDeg => startAngleDeg;
+    public float RowKeyDiameter => rowKeyDiameter;
+    public float SubRingRadius => subRingRadius;
+    public float CandidateKeyDiameter => candidateKeyDiameter;
+
+    private struct EditKeySpec
+    {
+        public KanaEditAction Action;
+        public string Label;
+        public string ObjectName;
+
+        public EditKeySpec(KanaEditAction action, string label, string objectName)
+        {
+            Action = action;
+            Label = label;
+            ObjectName = objectName;
+        }
+    }
+
+    private static readonly EditKeySpec[] EditKeySpecs =
+    {
+        new EditKeySpec(KanaEditAction.Backspace, "削除",   "EditKey_Backspace"),
+        new EditKeySpec(KanaEditAction.Dakuten,   "゛゜",   "EditKey_Dakuten"),
+        new EditKeySpec(KanaEditAction.SmallKana, "小文字", "EditKey_SmallKana"),
+        new EditKeySpec(KanaEditAction.Space,     "空白",   "EditKey_Space"),
+        new EditKeySpec(KanaEditAction.Touten,    "、",     "EditKey_Touten"),
+        new EditKeySpec(KanaEditAction.Kuten,     "。",     "EditKey_Kuten"),
+        new EditKeySpec(KanaEditAction.NewLine,   "改行",   "EditKey_NewLine"),
+        new EditKeySpec(KanaEditAction.ClearAll,  "全消去", "EditKey_ClearAll"),
+    };
+
+    /// <summary>
+    /// 既存の生成済みキーがあれば再利用し、不足している場合のみ生成して配置を適用します。
+    /// 再表示・再有効化時の重複生成を防ぎます。
+    /// </summary>
+    public void EnsureBuilt(KanaRingController controller, KanaRowEntry[] rows)
+    {
+        if (rows == null || rows.Length == 0)
+            rows = KanaTable.CreateDefaultRows();
+
+        EnsureContainers();
+        ResolveDefaultAssets();
+        CollectExistingGeneratedKeys();
+
+        bool hasAllRows = rowTriggers.Count == rows.Length;
+        bool hasAllCandidates = candidateViews.Count == KanaTable.AllDirections.Length;
+        bool hasAllActions = actionTriggers.Count == EditKeySpecs.Length + 1; // +1 for Close
+
+        if (!hasAllRows || !hasAllCandidates || !hasAllActions)
+        {
+            Rebuild(controller, rows, null);
+            return;
+        }
+
+        ApplyConfigurationAndLayout(controller, rows);
+    }
+
+    /// <summary>
+    /// 自動生成マーク付きのキーのみを安全に破棄し、全キーを再生成・配置します。
+    /// EditorからのUndo付き生成にも対応します。
+    /// </summary>
+    public void Rebuild(
+        KanaRingController controller,
+        KanaRowEntry[] rows,
+        Action<GameObject> onObjectCreated = null,
+        Action<GameObject> onObjectDestroyed = null)
+    {
+        if (rows == null || rows.Length == 0)
+            rows = KanaTable.CreateDefaultRows();
+
+        EnsureContainers(onObjectCreated);
+        ResolveDefaultAssets();
+        ClearGeneratedKeys(onObjectDestroyed);
+
+        rowTriggers.Clear();
+        candidateViews.Clear();
+        actionTriggers.Clear();
+
+        // 1. メインリング 10行キー
+        for (int i = 0; i < rows.Length; i++)
+        {
+            KanaRowEntry entry = rows[i];
+            GameObject keyObj = CreateKeyObject(
+                rowKeyPrefab,
+                mainRingContainer,
+                $"RowKey_{entry.row}",
+                $"row_{entry.row}",
+                rowFontSize,
+                onObjectCreated);
+
+            KanaRowTrigger trigger = EnsureComponent<KanaRowTrigger>(keyObj);
+            trigger.Configure(controller, entry.row, entry.rowLabel);
+            rowTriggers.Add(trigger);
+        }
+
+        // 2. 中央「閉じる」キー
+        GameObject closeObj = CreateKeyObject(
+            closeKeyPrefab != null ? closeKeyPrefab : editKeyPrefab,
+            mainRingContainer,
+            "ActionKey_Close",
+            "action_Close",
+            closeFontSize,
+            onObjectCreated);
+
+        KanaActionKeyTrigger closeTrigger = EnsureComponent<KanaActionKeyTrigger>(closeObj);
+        closeTrigger.Configure(controller, KanaEditAction.Close, "閉じる");
+        actionTriggers.Add(closeTrigger);
+
+        // 3. 共通サブリング 5候補キー（中央＋斜め4方向）
+        for (int i = 0; i < KanaTable.AllDirections.Length; i++)
+        {
+            KanaFlickDirection dir = KanaTable.AllDirections[i];
+            GameObject candObj = CreateKeyObject(
+                candidateKeyPrefab,
+                subRingContainer,
+                $"CandidateKey_{dir}",
+                $"candidate_{dir}",
+                candidateFontSize,
+                onObjectCreated);
+
+            KanaCharacterView view = EnsureComponent<KanaCharacterView>(candObj);
+            string previewChar = rows[0].GetCharacter(dir);
+            view.Configure(dir, previewChar);
+            candidateViews.Add(view);
+        }
+
+        // 4. リング外 編集キー群
+        for (int i = 0; i < EditKeySpecs.Length; i++)
+        {
+            EditKeySpec spec = EditKeySpecs[i];
+            GameObject editObj = CreateKeyObject(
+                editKeyPrefab,
+                editKeysContainer,
+                spec.ObjectName,
+                $"action_{spec.Action}",
+                editFontSize,
+                onObjectCreated);
+
+            KanaActionKeyTrigger trigger = EnsureComponent<KanaActionKeyTrigger>(editObj);
+            trigger.Configure(controller, spec.Action, spec.Label);
+            actionTriggers.Add(trigger);
+        }
+
+        ApplyConfigurationAndLayout(controller, rows);
+    }
+
+    /// <summary>
+    /// 自動生成マーク付きのオブジェクトだけを削除します（手動配置オブジェクトは保持）。
+    /// </summary>
+    public void ClearGeneratedKeys(Action<GameObject> onObjectDestroyed = null)
+    {
+        KanaGeneratedKeyMarker[] markers = GetComponentsInChildren<KanaGeneratedKeyMarker>(true);
+        for (int i = markers.Length - 1; i >= 0; i--)
+        {
+            if (markers[i] == null)
+                continue;
+
+            GameObject target = markers[i].gameObject;
+            if (onObjectDestroyed != null)
+                onObjectDestroyed(target);
+            else if (Application.isPlaying)
+                Destroy(target);
+            else
+                DestroyImmediate(target);
+        }
+
+        rowTriggers.Clear();
+        candidateViews.Clear();
+        actionTriggers.Clear();
+    }
+
+    /// <summary>
+    /// 現在のパラメータに基づき、全キーのRectTransform座標・サイズ・Colliderを同期します。
+    /// </summary>
+    public void ApplyConfigurationAndLayout(KanaRingController controller, KanaRowEntry[] rows)
+    {
+        if (rows == null || rows.Length == 0)
+            rows = KanaTable.CreateDefaultRows();
+
+        // メインリングの10行を等間隔円形配置
+        int rowCount = rowTriggers.Count;
+        Vector2 rowSize = new Vector2(rowKeyDiameter, rowKeyDiameter);
+        for (int i = 0; i < rowCount; i++)
+        {
+            KanaRowTrigger trigger = rowTriggers[i];
+            if (trigger == null)
+                continue;
+
+            KanaRowEntry entry = i < rows.Length ? rows[i] : rows[0];
+            trigger.Configure(controller, entry.row, entry.rowLabel);
+
+            RectTransform rt = trigger.GetComponent<RectTransform>();
+            Vector2 pos = KanaRingLayoutMath.CalculateRingPosition(i, rowCount, mainRingRadius, startAngleDeg);
+            ConfigureCenteredRect(rt, pos, rowSize);
+            SyncBoxCollider(trigger.gameObject, rowSize);
+        }
+
+        // サブリング5候補を方向テーブルに従って配置
+        Vector2 candSize = new Vector2(candidateKeyDiameter, candidateKeyDiameter);
+        for (int i = 0; i < candidateViews.Count; i++)
+        {
+            KanaCharacterView view = candidateViews[i];
+            if (view == null)
+                continue;
+
+            RectTransform rt = view.GetComponent<RectTransform>();
+            Vector2 pos = KanaTable.GetDirectionOffset(view.Direction, subRingRadius);
+            ConfigureCenteredRect(rt, pos, candSize);
+        }
+
+        // 中央「閉じる」キーとリング外編集キー群
+        int cols = Mathf.Max(1, editColumns);
+        int editIndex = 0;
+        Vector2 closeSize = new Vector2(closeKeyDiameter, closeKeyDiameter);
+
+        for (int i = 0; i < actionTriggers.Count; i++)
+        {
+            KanaActionKeyTrigger trigger = actionTriggers[i];
+            if (trigger == null)
+                continue;
+
+            RectTransform rt = trigger.GetComponent<RectTransform>();
+            if (trigger.Action == KanaEditAction.Close)
+            {
+                trigger.Configure(controller, KanaEditAction.Close, "閉じる");
+                ConfigureCenteredRect(rt, Vector2.zero, closeSize);
+                SyncBoxCollider(trigger.gameObject, closeSize);
+            }
+            else
+            {
+                EditKeySpec spec = FindEditSpec(trigger.Action);
+                trigger.Configure(controller, spec.Action, spec.Label);
+
+                int col = editIndex % cols;
+                int row = editIndex / cols;
+                float x = editPanelOffset.x + col * (editKeySize.x + editKeySpacing.x);
+                float y = editPanelOffset.y - row * (editKeySize.y + editKeySpacing.y);
+                ConfigureCenteredRect(rt, new Vector2(x, y), editKeySize);
+                SyncBoxCollider(trigger.gameObject, editKeySize);
+                editIndex++;
+            }
+        }
+
+        // サブリングを最前面に描画するため末尾へ移動
+        if (subRingContainer != null)
+            subRingContainer.SetAsLastSibling();
+    }
+
+    /// <summary>
+    /// メインリング・サブリング・編集キー群をすべて含むローカル外接矩形を算出します。
+    /// 画面端召喚時のクランプおよび自動縮小に使用します。
+    /// </summary>
+    public void GetKeyboardLocalBounds(bool subRingAtCenter, out Vector2 min, out Vector2 max)
+    {
+        float mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
+        float subExtent = subRingAtCenter
+            ? (subRingRadius + candidateKeyDiameter * 0.5f)
+            : (mainRingRadius + subRingRadius + candidateKeyDiameter * 0.5f);
+
+        float ringExtent = Mathf.Max(mainExtent, subExtent);
+        min = new Vector2(-ringExtent, -ringExtent);
+        max = new Vector2(ringExtent, ringExtent);
+
+        int cols = Mathf.Max(1, editColumns);
+        int rows = Mathf.CeilToInt((float)EditKeySpecs.Length / cols);
+        float halfW = editKeySize.x * 0.5f;
+        float halfH = editKeySize.y * 0.5f;
+
+        float editMinX = editPanelOffset.x - halfW;
+        float editMaxX = editPanelOffset.x + (cols - 1) * (editKeySize.x + editKeySpacing.x) + halfW;
+        float editMaxY = editPanelOffset.y + halfH;
+        float editMinY = editPanelOffset.y - (rows - 1) * (editKeySize.y + editKeySpacing.y) - halfH;
+
+        min.x = Mathf.Min(min.x, editMinX);
+        min.y = Mathf.Min(min.y, editMinY);
+        max.x = Mathf.Max(max.x, editMaxX);
+        max.y = Mathf.Max(max.y, editMaxY);
+    }
+
+    public float GetAdjacentRowCenterDistance(int rowCount = 10)
+    {
+        return KanaRingLayoutMath.CalculateAdjacentCenterDistance(rowCount, mainRingRadius);
+    }
+
+    private void CollectExistingGeneratedKeys()
+    {
+        rowTriggers.Clear();
+        candidateViews.Clear();
+        actionTriggers.Clear();
+
+        KanaGeneratedKeyMarker[] markers = GetComponentsInChildren<KanaGeneratedKeyMarker>(true);
+        for (int i = 0; i < markers.Length; i++)
+        {
+            if (markers[i] == null)
+                continue;
+
+            GameObject obj = markers[i].gameObject;
+            if (obj.TryGetComponent(out KanaRowTrigger rowTrigger))
+                rowTriggers.Add(rowTrigger);
+            if (obj.TryGetComponent(out KanaCharacterView view))
+                candidateViews.Add(view);
+            if (obj.TryGetComponent(out KanaActionKeyTrigger actionTrigger))
+                actionTriggers.Add(actionTrigger);
+        }
+
+        rowTriggers.Sort((a, b) => a.Row.CompareTo(b.Row));
+        candidateViews.Sort((a, b) => a.Direction.CompareTo(b.Direction));
+    }
+
+    private void EnsureContainers(Action<GameObject> onObjectCreated = null)
+    {
+        if (mainRingContainer == null)
+            mainRingContainer = FindOrCreateContainer("MainRing", onObjectCreated);
+        if (editKeysContainer == null)
+            editKeysContainer = FindOrCreateContainer("EditKeys", onObjectCreated);
+        if (subRingContainer == null)
+            subRingContainer = FindOrCreateContainer("SubRing", onObjectCreated);
+
+        ConfigureContainerRect(mainRingContainer);
+        ConfigureContainerRect(editKeysContainer);
+        ConfigureContainerRect(subRingContainer);
+    }
+
+    private RectTransform FindOrCreateContainer(string containerName, Action<GameObject> onObjectCreated)
+    {
+        Transform existing = transform.Find(containerName);
+        if (existing != null)
+        {
+            RectTransform existingRect = existing.GetComponent<RectTransform>();
+            if (existingRect != null)
+                return existingRect;
+        }
+
+        GameObject obj = new GameObject(containerName, typeof(RectTransform));
+        obj.layer = gameObject.layer;
+        obj.transform.SetParent(transform, false);
+        onObjectCreated?.Invoke(obj);
+        return obj.GetComponent<RectTransform>();
+    }
+
+    private static void ConfigureContainerRect(RectTransform rt)
+    {
+        if (rt == null)
+            return;
+
+        rt.anchorMin = new Vector2(0.5f, 0.5f);
+        rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = Vector2.zero;
+        rt.localScale = Vector3.one;
+        rt.localRotation = Quaternion.identity;
+    }
+
+    private GameObject CreateKeyObject(
+        GameObject prefab,
+        RectTransform parent,
+        string objectName,
+        string keyId,
+        float defaultFontSize,
+        Action<GameObject> onObjectCreated)
+    {
+        GameObject instance;
+        if (prefab != null)
+        {
+            instance = Instantiate(prefab, parent, false);
+            instance.name = objectName;
+        }
+        else
+        {
+            instance = CreateDefaultKeyTemplate(parent, objectName, defaultFontSize);
+        }
+
+        instance.layer = gameObject.layer;
+        KanaGeneratedKeyMarker marker = EnsureComponent<KanaGeneratedKeyMarker>(instance);
+        marker.SetKeyId(keyId);
+
+        TMP_Text label = instance.GetComponentInChildren<TMP_Text>(true);
+        if (label != null && fontAsset != null && label.font == null)
+            label.font = fontAsset;
+
+        onObjectCreated?.Invoke(instance);
+        return instance;
+    }
+
+    private GameObject CreateDefaultKeyTemplate(RectTransform parent, string objectName, float fontSize)
+    {
+        GameObject obj = new GameObject(objectName, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        obj.layer = gameObject.layer;
+        obj.transform.SetParent(parent, false);
+
+        Image img = obj.GetComponent<Image>();
+        img.color = new Color(1f, 1f, 1f, 0.96f);
+        img.raycastTarget = false;
+        if (keyBackgroundSprite != null)
+        {
+            img.sprite = keyBackgroundSprite;
+            img.type = Image.Type.Sliced;
+        }
+
+        GameObject textObj = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        textObj.layer = gameObject.layer;
+        textObj.transform.SetParent(obj.transform, false);
+
+        RectTransform textRt = textObj.GetComponent<RectTransform>();
+        textRt.anchorMin = Vector2.zero;
+        textRt.anchorMax = Vector2.one;
+        textRt.offsetMin = new Vector2(3f, 2f);
+        textRt.offsetMax = new Vector2(-3f, -2f);
+
+        TextMeshProUGUI tmp = textObj.GetComponent<TextMeshProUGUI>();
+        if (fontAsset != null)
+            tmp.font = fontAsset;
+        tmp.fontSize = fontSize;
+        tmp.enableAutoSizing = true;
+        tmp.fontSizeMin = Mathf.Max(8f, fontSize * 0.55f);
+        tmp.fontSizeMax = fontSize;
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.enableWordWrapping = false;
+        tmp.overflowMode = TextOverflowModes.Overflow;
+        tmp.color = new Color(0.14f, 0.16f, 0.22f, 1f);
+        tmp.raycastTarget = false;
+
+        return obj;
+    }
+
+    private void ResolveDefaultAssets()
+    {
+        if (fontAsset == null)
+        {
+            // 1. 同一シーン内の既存TMP_Textから日本語フォントを優先的に再利用
+            TMP_Text[] sceneTexts = FindObjectsOfType<TMP_Text>(true);
+            for (int i = 0; i < sceneTexts.Length; i++)
+            {
+                if (sceneTexts[i] != null && sceneTexts[i].font != null &&
+                    sceneTexts[i].font.name.IndexOf("NotoSansJP", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    fontAsset = sceneTexts[i].font;
+                    break;
+                }
+            }
+        }
+
+        if (fontAsset == null)
+        {
+            TMP_FontAsset[] loadedFonts = Resources.FindObjectsOfTypeAll<TMP_FontAsset>();
+            for (int i = 0; i < loadedFonts.Length; i++)
+            {
+                if (loadedFonts[i] != null &&
+                    loadedFonts[i].name.IndexOf("NotoSansJP", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    fontAsset = loadedFonts[i];
+                    break;
+                }
+            }
+        }
+
+#if UNITY_EDITOR
+        if (fontAsset == null)
+        {
+            string[] guids = UnityEditor.AssetDatabase.FindAssets("NotoSansJP t:TMP_FontAsset");
+            if (guids != null && guids.Length > 0)
+            {
+                string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guids[0]);
+                fontAsset = UnityEditor.AssetDatabase.LoadAssetAtPath<TMP_FontAsset>(path);
+            }
+        }
+#endif
+
+        if (keyBackgroundSprite == null)
+        {
+            // 既存の白基調角丸ボタン（UISprite等）があれば再利用
+            Image[] sceneImages = FindObjectsOfType<Image>(true);
+            for (int i = 0; i < sceneImages.Length; i++)
+            {
+                if (sceneImages[i] != null && sceneImages[i].sprite != null &&
+                    sceneImages[i].sprite.name.IndexOf("UISprite", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    keyBackgroundSprite = sceneImages[i].sprite;
+                    break;
+                }
+            }
+        }
+    }
+
+    private static void ConfigureCenteredRect(RectTransform rt, Vector2 anchoredPosition, Vector2 size)
+    {
+        if (rt == null)
+            return;
+
+        rt.anchorMin = new Vector2(0.5f, 0.5f);
+        rt.anchorMax = new Vector2(0.5f, 0.5f);
+        rt.pivot = new Vector2(0.5f, 0.5f);
+        rt.anchoredPosition = anchoredPosition;
+        rt.sizeDelta = size;
+        rt.localRotation = Quaternion.identity;
+        rt.localScale = Vector3.one;
+    }
+
+    private void SyncBoxCollider(GameObject obj, Vector2 visualSize)
+    {
+        BoxCollider col = EnsureComponent<BoxCollider>(obj);
+        col.isTrigger = true;
+        col.center = Vector3.zero;
+        col.size = new Vector3(
+            Mathf.Max(1f, visualSize.x + colliderPadding),
+            Mathf.Max(1f, visualSize.y + colliderPadding),
+            Mathf.Max(1f, colliderDepth));
+    }
+
+    private static T EnsureComponent<T>(GameObject obj) where T : Component
+    {
+        T comp = obj.GetComponent<T>();
+        if (comp == null)
+            comp = obj.AddComponent<T>();
+        return comp;
+    }
+
+    private static EditKeySpec FindEditSpec(KanaEditAction action)
+    {
+        for (int i = 0; i < EditKeySpecs.Length; i++)
+        {
+            if (EditKeySpecs[i].Action == action)
+                return EditKeySpecs[i];
+        }
+
+        return new EditKeySpec(action, action.ToString(), $"EditKey_{action}");
+    }
+}

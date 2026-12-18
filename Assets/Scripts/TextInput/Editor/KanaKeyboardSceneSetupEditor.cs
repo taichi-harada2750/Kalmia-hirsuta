@@ -1,0 +1,109 @@
+using TMPro;
+using UnityEditor;
+using UnityEngine;
+
+/// <summary>
+/// 現在のシーン内の TextInputApp / KanaKeyBoard 階層に対して、
+/// Phase 2 のかな文字盤（KanaRingLayout, KanaRingController, KanaKeyboardPresenter,
+/// TextFieldKeyboardSummonTrigger）の参照接続とUI生成を一括セットアップするエディタユーティリティです。
+/// Undo対応かつ既存の未関係オブジェクトを変更しません。
+/// </summary>
+public static class KanaKeyboardSceneSetupEditor
+{
+    [MenuItem("Tools/Kalmia/TextInput/Setup Kana Keyboard In Current Scene")]
+    public static void SetupInCurrentScene()
+    {
+        KanaKeyboardPresenter presenter = Object.FindObjectOfType<KanaKeyboardPresenter>(true);
+        KanaRingController controller = Object.FindObjectOfType<KanaRingController>(true);
+        TextInputController textInput = Object.FindObjectOfType<TextInputController>(true);
+
+        if (presenter == null || controller == null)
+        {
+            EditorUtility.DisplayDialog(
+                "Kana Keyboard Setup",
+                "現在のシーンに KanaKeyboardPresenter または KanaRingController が見つかりませんでした。\nKIS DEV シーンを開いた状態で実行してください。",
+                "OK");
+            return;
+        }
+
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Setup Kana Keyboard In Scene");
+
+        // 1. keyboardRoot（KanaKeyBoard）の解決と KanaRingLayout の付与
+        GameObject keyboardRoot = controller.transform.parent != null &&
+            controller.transform.parent.name.Contains("KanaKeyBoard")
+            ? controller.transform.parent.gameObject
+            : controller.gameObject;
+
+        KanaRingLayout layout = keyboardRoot.GetComponent<KanaRingLayout>();
+        if (layout == null)
+            layout = Undo.AddComponent<KanaRingLayout>(keyboardRoot);
+
+        // 2. KanaKeyboardPresenter の参照接続
+        SerializedObject presenterSo = new SerializedObject(presenter);
+        presenterSo.FindProperty("keyboardRoot").objectReferenceValue = keyboardRoot;
+        presenterSo.FindProperty("keyboardRect").objectReferenceValue = keyboardRoot.GetComponent<RectTransform>();
+        presenterSo.FindProperty("ringLayout").objectReferenceValue = layout;
+        presenterSo.FindProperty("ringController").objectReferenceValue = controller;
+        presenterSo.ApplyModifiedProperties();
+
+        // 3. KanaRingController の参照接続
+        SerializedObject controllerSo = new SerializedObject(controller);
+        controllerSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        controllerSo.FindProperty("ringLayout").objectReferenceValue = layout;
+        if (textInput != null)
+            controllerSo.FindProperty("textInputController").objectReferenceValue = textInput;
+        controllerSo.ApplyModifiedProperties();
+
+        // 4. TMP_InputField への TextFieldKeyboardSummonTrigger と BoxCollider 設定
+        TMP_InputField targetField = textInput != null ? textInput.InputField : Object.FindObjectOfType<TMP_InputField>(true);
+        if (targetField != null)
+        {
+            BoxCollider col = targetField.GetComponent<BoxCollider>();
+            if (col == null)
+                col = Undo.AddComponent<BoxCollider>(targetField.gameObject);
+
+            RectTransform fieldRt = targetField.GetComponent<RectTransform>();
+            Vector2 fieldSize = fieldRt != null ? fieldRt.rect.size : new Vector2(160f, 30f);
+            if (fieldSize.x < 1f) fieldSize.x = 160f;
+            if (fieldSize.y < 1f) fieldSize.y = 30f;
+
+            Undo.RecordObject(col, "Sync InputField Collider");
+            col.isTrigger = true;
+            col.center = Vector3.zero;
+            col.size = new Vector3(fieldSize.x, fieldSize.y, 15f);
+
+            TextFieldKeyboardSummonTrigger summonTrigger = targetField.GetComponent<TextFieldKeyboardSummonTrigger>();
+            if (summonTrigger == null)
+                summonTrigger = Undo.AddComponent<TextFieldKeyboardSummonTrigger>(targetField.gameObject);
+
+            SerializedObject summonSo = new SerializedObject(summonTrigger);
+            summonSo.FindProperty("inputField").objectReferenceValue = targetField;
+            if (textInput != null)
+                summonSo.FindProperty("textInputController").objectReferenceValue = textInput;
+            summonSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+            summonSo.ApplyModifiedProperties();
+        }
+
+        // 5. 全10行・閉じる・サブリング・編集キー群の自動生成
+        layout.Rebuild(
+            controller,
+            controller.GetRowEntries(),
+            created => Undo.RegisterCreatedObjectUndo(created, "Create Kana Key"),
+            destroyed => Undo.DestroyObjectImmediate(destroyed));
+
+        if (layout.SubRingContainer != null)
+        {
+            Undo.RecordObject(layout.SubRingContainer.gameObject, "Hide SubRing Initially");
+            layout.SubRingContainer.gameObject.SetActive(false);
+        }
+
+        EditorUtility.SetDirty(presenter);
+        EditorUtility.SetDirty(controller);
+        EditorUtility.SetDirty(layout);
+        Undo.CollapseUndoOperations(undoGroup);
+
+        Debug.Log("[KanaKeyboardSceneSetupEditor] かな文字盤の参照接続とUI生成を完了しました。");
+    }
+}

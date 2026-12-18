@@ -3,24 +3,28 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// サブリングの1文字分の選択表示だけを担います。
+/// サブリングの1文字分の候補表示と選択フィードバックを担います。
 /// 入力判定やTextInputControllerへの書き込みは行いません。
 /// </summary>
 public class KanaCharacterView : MonoBehaviour
 {
+    [SerializeField] private KanaFlickDirection direction = KanaFlickDirection.Center;
     [SerializeField] private string character;
     [SerializeField] private TMP_Text label;
     [SerializeField] private Image background;
-    [SerializeField] private Color normalLabelColor = Color.white;
-    [SerializeField] private Color selectedLabelColor = Color.yellow;
-    [SerializeField] private Color normalBackgroundColor = Color.white;
-    [SerializeField] private Color selectedBackgroundColor = Color.cyan;
-    [SerializeField] private Vector3 selectedScale = new Vector3(1.15f, 1.15f, 1f);
+    [SerializeField] private Color normalLabelColor = new Color(0.14f, 0.16f, 0.22f, 1f);
+    [SerializeField] private Color selectedLabelColor = new Color(0.05f, 0.2f, 0.45f, 1f);
+    [SerializeField] private Color normalBackgroundColor = new Color(1f, 1f, 1f, 0.96f);
+    [SerializeField] private Color selectedBackgroundColor = new Color(0.55f, 0.85f, 1f, 1f);
+    [SerializeField] private Vector3 selectedScale = new Vector3(1.18f, 1.18f, 1f);
 
-    private Vector3 normalScale;
+    private Vector3 normalScale = Vector3.one;
     private bool initialized;
+    private bool hasCharacter;
 
+    public KanaFlickDirection Direction => direction;
     public string Character => character;
+    public bool HasCharacter => hasCharacter;
 
     private void Awake()
     {
@@ -34,10 +38,15 @@ public class KanaCharacterView : MonoBehaviour
 
         initialized = true;
         normalScale = transform.localScale;
+        if (normalScale == Vector3.zero)
+            normalScale = Vector3.one;
+
         if (label == null)
             label = GetComponentInChildren<TMP_Text>(true);
         if (background == null)
             background = GetComponent<Image>();
+
+        hasCharacter = !string.IsNullOrEmpty(character);
     }
 
     private void OnEnable()
@@ -45,18 +54,35 @@ public class KanaCharacterView : MonoBehaviour
         SetSelected(false);
     }
 
-    public void SetSelected(bool selected)
+    /// <summary>
+    /// 方向と文字を動的に設定します。疎な行の未割当方向（空文字）は非表示にします。
+    /// </summary>
+    public void Configure(KanaFlickDirection flickDirection, string displayCharacter)
     {
-        // SubRing_Aが起動時に非表示でも、Controllerから安全に初期化できるようにする。
         InitializeIfNeeded();
+        direction = flickDirection;
+        character = displayCharacter ?? string.Empty;
+        hasCharacter = !string.IsNullOrEmpty(character);
 
         if (label != null)
-            label.color = selected ? selectedLabelColor : normalLabelColor;
+            label.text = character;
+
+        gameObject.SetActive(hasCharacter);
+        SetSelected(false);
+    }
+
+    public void SetSelected(bool selected)
+    {
+        InitializeIfNeeded();
+        bool effectiveSelected = selected && hasCharacter;
+
+        if (label != null)
+            label.color = effectiveSelected ? selectedLabelColor : normalLabelColor;
 
         if (background != null)
-            background.color = selected ? selectedBackgroundColor : normalBackgroundColor;
+            background.color = effectiveSelected ? selectedBackgroundColor : normalBackgroundColor;
 
-        transform.localScale = selected
+        transform.localScale = effectiveSelected
             ? Vector3.Scale(normalScale, selectedScale)
             : normalScale;
     }
