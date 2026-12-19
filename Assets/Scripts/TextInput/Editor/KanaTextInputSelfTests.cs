@@ -293,6 +293,52 @@ public static class KanaTextInputSelfTests
         KanaLayoutDiagnosticReport diagCrowded = KanaRingLayoutMath.DiagnoseLayoutMetrics(10, 90f, 60f, 50f, 48f, 110f, 4f);
         Assert(diagCrowded.HasRowOverlap && diagCrowded.HasSubRingOverlap && diagCrowded.HasMainToEditOverlap, "Crowded layout triggers all diagnostic warnings");
 
+        // 14. Phase 2.10: 両手独立ゲート・一意操作ID・他手Release拒否・再アーム防止
+        KanaInputOperationGate rightGate = default;
+        KanaInputOperationGate leftGate = default;
+        long sharedNextId = 0;
+        rightGate.UpdateHandState(3.00f, true, false, 0.06f);
+        rightGate.UpdateHandState(3.07f, true, false, 0.06f);
+        // 右手のOpenHandだけでは左手ゲートは再アームされない
+        Assert(rightGate.HasStableOpenHand && !leftGate.HasStableOpenHand, "Right OpenHand does not arm left gate");
+        Assert(rightGate.TryBeginOperation(true, ref sharedNextId, out long rOp1) && rOp1 == 1, "Right starts Op#1");
+        // 左手ゲートでOp#1を消費できない（所有手不一致拒否）
+        Assert(!leftGate.TryConsumeForCommit(rOp1, true), "Left gate cannot consume Right Op#1");
+        Assert(rightGate.TryConsumeForCommit(rOp1, true), "Right consumes Op#1 once");
+
+        // 左手が独立してOpenHand確認後、衝突しないOp#2を発行（右手が未追跡でも可）
+        rightGate.UpdateHandState(3.10f, false, false, 0.06f);
+        leftGate.UpdateHandState(3.10f, true, false, 0.06f);
+        leftGate.UpdateHandState(3.17f, true, false, 0.06f);
+        Assert(leftGate.TryBeginOperation(true, ref sharedNextId, out long lOp2) && lOp2 == 2, "Left starts unique Op#2 even while Right is untracked");
+        Assert(leftGate.TryConsumeForCommit(lOp2, true), "Left consumes Op#2 once");
+
+        // 15. Phase 2.10: 補助キー左右鏡像配置と干渉診断
+        KanaRingLayoutMath.CalculateEditPanelPlacement(
+            KanaEditPanelSide.Right, new Vector2(148f, 62f), new Vector2(56f, 40f), new Vector2(8f, 10f), 2, 8,
+            out Vector2 rTopLeft, out Vector2 rMin, out Vector2 rMax);
+        KanaRingLayoutMath.CalculateEditPanelPlacement(
+            KanaEditPanelSide.Left, new Vector2(148f, 62f), new Vector2(56f, 40f), new Vector2(8f, 10f), 2, 8,
+            out Vector2 lTopLeft, out Vector2 lMin, out Vector2 lMax);
+        Assert(Mathf.Abs(rMin.x - 120f) < 0.01f && Mathf.Abs(rMax.x - 240f) < 0.01f, "Right edit panel X=[120, 240]");
+        Assert(Mathf.Abs(lMin.x - (-240f)) < 0.01f && Mathf.Abs(lMax.x - (-120f)) < 0.01f, "Left edit panel mirrors X=[-240, -120]");
+        Assert(lTopLeft.x < lTopLeft.x + 64f && Mathf.Abs(lTopLeft.y - rTopLeft.y) < 0.01f, "Left panel preserves column order and Y");
+
+        KanaLayoutDiagnosticReport leftDiag = KanaRingLayoutMath.DiagnoseLayoutMetrics(
+            10, 90f, 44f, 68f, 42f, KanaEditPanelSide.Left, lMin.x, lMax.x, 4f);
+        Assert(!leftDiag.HasMainToEditOverlap && Mathf.Abs(leftDiag.MainRingToEditPanelGap - 8f) < 0.01f, "Left edit panel gap matches Right (8.0)");
+
+        // 16. Phase 2.10: 補助キー専用HitTest（中央閉じる・行キー位置は除外され回転フォールバック）
+        List<KanaRectHitArea> editOnlyRects = new List<KanaRectHitArea>
+        {
+            new KanaRectHitArea(KanaHitTarget.ForAction(KanaEditAction.Backspace), lTopLeft, new Vector2(28f, 20f)),
+        };
+        KanaHitTarget hitOnRow = KanaKeyboardHitTester.ResolveTarget(new Vector2(0f, 90f), null, editOnlyRects, KanaHitTarget.None, 3f);
+        KanaHitTarget hitOnClose = KanaKeyboardHitTester.ResolveTarget(Vector2.zero, null, editOnlyRects, KanaHitTarget.None, 3f);
+        KanaHitTarget hitOnLeftEdit = KanaKeyboardHitTester.ResolveTarget(lTopLeft, null, editOnlyRects, KanaHitTarget.None, 3f);
+        Assert(!hitOnRow.IsValid && !hitOnClose.IsValid, "Edit-only HitTest excludes row and center close keys");
+        Assert(hitOnLeftEdit.Kind == KanaHitTargetKind.Action && hitOnLeftEdit.Action == KanaEditAction.Backspace, "Edit-only HitTest selects left-placed edit key");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");

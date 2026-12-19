@@ -23,17 +23,18 @@ public class KanaRingLayoutEditor : Editor
         bool hasWarning = report.HasRowOverlap || report.HasSubRingOverlap || report.HasMainToEditOverlap;
         MessageType msgType = hasWarning ? MessageType.Warning : MessageType.Info;
 
+        string sideLabel = layout.EditPanelSide == KanaEditPanelSide.Left ? "左配置" : "右配置";
         string summary =
             $"[メインリング] 隣接中心距離: {report.RowAdjacentCenterDistance:F1} / 直径: {layout.RowKeyDiameter:F1} / 余白: {report.RowGap:F1}\n" +
             $"[サブリング] 中央-周辺余白: {report.SubCenterToOuterGap:F1} / 周辺間余白: {report.SubOuterAdjacentGap:F1} (ヒステリシス: {hysteresis:F1})\n" +
-            $"[干渉・外接] リング-編集キー余白: {report.MainRingToEditPanelGap:F1} / メイン全体サイズ: {totalSize.x:F1} x {totalSize.y:F1}";
+            $"[干渉・外接 ({sideLabel})] リング-編集キー余白: {report.MainRingToEditPanelGap:F1} / メイン全体サイズ: {totalSize.x:F1} x {totalSize.y:F1}";
 
         if (report.HasRowOverlap)
             summary += "\n⚠ 行キーの間隔が狭すぎます。mainRingRadiusを広げるかrowKeyDiameterを小さくしてください。";
         if (report.HasSubRingOverlap)
             summary += "\n⚠ サブリング候補が近接/重複しています。subRingRadiusとcandidateKeyDiameterを調整してください。";
         if (report.HasMainToEditOverlap)
-            summary += "\n⚠ メインリングと右側編集キーが近接/干渉しています。editPanelOffset.xを調整してください。";
+            summary += $"\n⚠ メインリングと編集キー({sideLabel})が近接/干渉しています。editPanelOffset.xを調整してください。";
 
         EditorGUILayout.HelpBox(summary, msgType);
 

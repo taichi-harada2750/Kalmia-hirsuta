@@ -61,7 +61,9 @@ public class KanaRingLayout : MonoBehaviour
     [SerializeField] private float candidateKeyDiameter = 42f;
 
     [Header("Edit Panel Geometry (Canvas Local Units)")]
-    [Tooltip("リング外に配置する編集キー群の左上基準オフセット。")]
+    [Tooltip("補助・編集キー群をメインリングの右側に置くか左側に置くかを選択します（左配置は外接範囲を鏡像配置し、文字やキー順は反転しません）。")]
+    [SerializeField] private KanaEditPanelSide editPanelSide = KanaEditPanelSide.Right;
+    [Tooltip("右配置基準の左上キー中心オフセット。左配置時はこの設定を基準にリング中心に対して自動鏡像算出します。")]
     [SerializeField] private Vector2 editPanelOffset = new Vector2(148f, 62f);
     [SerializeField] private Vector2 editKeySize = new Vector2(56f, 40f);
     [SerializeField] private Vector2 editKeySpacing = new Vector2(8f, 10f);
@@ -92,6 +94,7 @@ public class KanaRingLayout : MonoBehaviour
     public float CloseKeyDiameter => closeKeyDiameter;
     public float SubRingRadius => subRingRadius;
     public float CandidateKeyDiameter => candidateKeyDiameter;
+    public KanaEditPanelSide EditPanelSide => editPanelSide;
     public Vector2 EditPanelOffset => editPanelOffset;
     public Vector2 EditKeySize => editKeySize;
 
@@ -304,18 +307,37 @@ public class KanaRingLayout : MonoBehaviour
     }
 
     /// <summary>
-    /// 現在の寸法設定に対する間隔・重複・干渉の診断レポートを返します（Phase 2.9.3）。
+    /// 現在の左右配置設定における補助・編集キー群のローカル外接矩形を算出します。
+    /// </summary>
+    public void GetEditPanelLocalBounds(out Vector2 boundsMin, out Vector2 boundsMax)
+    {
+        KanaRingLayoutMath.CalculateEditPanelPlacement(
+            editPanelSide,
+            editPanelOffset,
+            editKeySize,
+            editKeySpacing,
+            editColumns,
+            EditKeySpecs.Length,
+            out _,
+            out boundsMin,
+            out boundsMax);
+    }
+
+    /// <summary>
+    /// 現在の寸法設定および左右配置に対する間隔・重複・干渉の診断レポートを返します（Phase 2.9.3 / 2.10.4）。
     /// </summary>
     public KanaLayoutDiagnosticReport DiagnoseLayout(float hysteresisMargin = 4f)
     {
-        float editMinX = editPanelOffset.x - editKeySize.x * 0.5f;
+        GetEditPanelLocalBounds(out Vector2 editMin, out Vector2 editMax);
         return KanaRingLayoutMath.DiagnoseLayoutMetrics(
             10,
             mainRingRadius,
             rowKeyDiameter,
             subRingRadius,
             candidateKeyDiameter,
-            editMinX,
+            editPanelSide,
+            editMin.x,
+            editMax.x,
             hysteresisMargin);
     }
 
@@ -364,10 +386,20 @@ public class KanaRingLayout : MonoBehaviour
             view.SetFontSize(candidateFontSize);
         }
 
-        // 中央「閉じる」キーとリング外編集キー群
+        // 中央「閉じる」キーとリング外編集キー群（左右配置対応）
         int cols = Mathf.Max(1, editColumns);
         int editIndex = 0;
         Vector2 closeSize = new Vector2(closeKeyDiameter, closeKeyDiameter);
+        KanaRingLayoutMath.CalculateEditPanelPlacement(
+            editPanelSide,
+            editPanelOffset,
+            editKeySize,
+            editKeySpacing,
+            cols,
+            EditKeySpecs.Length,
+            out Vector2 editTopLeftCenter,
+            out _,
+            out _);
 
         for (int i = 0; i < actionTriggers.Count; i++)
         {
@@ -390,8 +422,8 @@ public class KanaRingLayout : MonoBehaviour
 
                 int col = editIndex % cols;
                 int row = editIndex / cols;
-                float x = editPanelOffset.x + col * (editKeySize.x + editKeySpacing.x);
-                float y = editPanelOffset.y - row * (editKeySize.y + editKeySpacing.y);
+                float x = editTopLeftCenter.x + col * (editKeySize.x + editKeySpacing.x);
+                float y = editTopLeftCenter.y - row * (editKeySize.y + editKeySpacing.y);
                 ConfigureCenteredRect(rt, new Vector2(x, y), editKeySize);
                 SyncLabelFontSize(trigger.gameObject, editFontSize);
                 SyncBoxCollider(trigger.gameObject, editKeySize);
@@ -432,20 +464,11 @@ public class KanaRingLayout : MonoBehaviour
         min = new Vector2(-ringExtent, -ringExtent);
         max = new Vector2(ringExtent, ringExtent);
 
-        int cols = Mathf.Max(1, editColumns);
-        int rows = Mathf.CeilToInt((float)EditKeySpecs.Length / cols);
-        float halfW = editKeySize.x * 0.5f;
-        float halfH = editKeySize.y * 0.5f;
-
-        float editMinX = editPanelOffset.x - halfW;
-        float editMaxX = editPanelOffset.x + (cols - 1) * (editKeySize.x + editKeySpacing.x) + halfW;
-        float editMaxY = editPanelOffset.y + halfH;
-        float editMinY = editPanelOffset.y - (rows - 1) * (editKeySize.y + editKeySpacing.y) - halfH;
-
-        min.x = Mathf.Min(min.x, editMinX);
-        min.y = Mathf.Min(min.y, editMinY);
-        max.x = Mathf.Max(max.x, editMaxX);
-        max.y = Mathf.Max(max.y, editMaxY);
+        GetEditPanelLocalBounds(out Vector2 editMin, out Vector2 editMax);
+        min.x = Mathf.Min(min.x, editMin.x);
+        min.y = Mathf.Min(min.y, editMin.y);
+        max.x = Mathf.Max(max.x, editMax.x);
+        max.y = Mathf.Max(max.y, editMax.y);
     }
 
     /// <summary>

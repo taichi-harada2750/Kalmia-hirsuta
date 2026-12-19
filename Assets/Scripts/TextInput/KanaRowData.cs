@@ -42,6 +42,28 @@ public enum KanaSummonPlacementMode
 }
 
 /// <summary>
+/// 補助・編集キー（削除・濁点・小文字・空白・句読点・改行・全消去）を担当する手の役割設定です（Phase 2.10）。
+/// </summary>
+public enum KanaEditHandRole
+{
+    /// <summary>回転担当手（通常左手）が補助・編集キーも担当します（既定）。</summary>
+    RotationHand = 0,
+    /// <summary>旧方式：文字入力担当手（通常右手）が補助・編集キーも担当します。</summary>
+    InputHand = 1
+}
+
+/// <summary>
+/// 補助・編集キー群をメインリングの左右どちら側に配置するかの設定です（Phase 2.10）。
+/// </summary>
+public enum KanaEditPanelSide
+{
+    /// <summary>メインリングの右側（現行既定）。</summary>
+    Right = 0,
+    /// <summary>メインリングの左側（外接範囲をリング中心に対して鏡像配置。キー順・文字は反転しません）。</summary>
+    Left = 1
+}
+
+/// <summary>
 /// サブリングの5方向（中央＋斜め4方向）を表します。
 /// 表示配置と角度判定で共通利用します。
 /// </summary>
@@ -385,6 +407,14 @@ public struct KanaInputOperationGate
     /// </summary>
     public bool TryBeginOperation(bool isTracked, out long operationId)
     {
+        return TryBeginOperation(isTracked, ref nextOperationId, out operationId);
+    }
+
+    /// <summary>
+    /// 共有の単調増加カウンタを用いて、複数手間で絶対に衝突しない一意の操作IDを発行します（Phase 2.10）。
+    /// </summary>
+    public bool TryBeginOperation(bool isTracked, ref long sharedNextOperationId, out long operationId)
+    {
         if (!isTracked || isActive || !hasStableOpenHand)
         {
             operationId = 0;
@@ -393,8 +423,9 @@ public struct KanaInputOperationGate
 
         hasStableOpenHand = false;
         openHandStartTime = -1f;
-        nextOperationId++;
-        activeOperationId = nextOperationId;
+        sharedNextOperationId++;
+        nextOperationId = sharedNextOperationId;
+        activeOperationId = sharedNextOperationId;
         isActive = true;
         isConsumed = false;
         operationId = activeOperationId;
@@ -547,6 +578,37 @@ public struct KanaLayoutDiagnosticReport
 /// </summary>
 public static class KanaRingLayoutMath
 {
+    /// <summary>
+    /// 補助・編集キー群の左右配置に応じた先頭キー中心（左上キー中心）とパネル外接矩形を算出します（Phase 2.10.4）。
+    /// 左配置時はパネル全体の外接範囲をリング中心（x=0）に対して鏡像配置し、キーの並び順・文字・縦位置は維持します。
+    /// </summary>
+    public static void CalculateEditPanelPlacement(
+        KanaEditPanelSide side,
+        Vector2 baseRightOffset,
+        Vector2 keySize,
+        Vector2 keySpacing,
+        int columns,
+        int keyCount,
+        out Vector2 topLeftKeyCenter,
+        out Vector2 boundsMin,
+        out Vector2 boundsMax)
+    {
+        int cols = columns > 0 ? columns : 1;
+        int rows = keyCount > 0 ? (keyCount + cols - 1) / cols : 1;
+        float spanX = (cols - 1) * (keySize.x + keySpacing.x);
+        float spanY = (rows - 1) * (keySize.y + keySpacing.y);
+        float halfW = keySize.x * 0.5f;
+        float halfH = keySize.y * 0.5f;
+
+        float firstCenterX = side == KanaEditPanelSide.Left
+            ? -baseRightOffset.x - spanX
+            : baseRightOffset.x;
+
+        topLeftKeyCenter = new Vector2(firstCenterX, baseRightOffset.y);
+        boundsMin = new Vector2(firstCenterX - halfW, baseRightOffset.y - spanY - halfH);
+        boundsMax = new Vector2(firstCenterX + spanX + halfW, baseRightOffset.y + halfH);
+    }
+
     public static KanaLayoutDiagnosticReport DiagnoseLayoutMetrics(
         int rowCount,
         float mainRingRadius,
@@ -556,17 +618,40 @@ public static class KanaRingLayoutMath
         float editPanelMinX,
         float hysteresisMargin = 4f)
     {
+        return DiagnoseLayoutMetrics(
+            rowCount,
+            mainRingRadius,
+            rowKeyDiameter,
+            subRingRadius,
+            candidateKeyDiameter,
+            KanaEditPanelSide.Right,
+            editPanelMinX,
+            editPanelMinX,
+            hysteresisMargin);
+    }
+
+    public static KanaLayoutDiagnosticReport DiagnoseLayoutMetrics(
+        int rowCount,
+        float mainRingRadius,
+        float rowKeyDiameter,
+        float subRingRadius,
+        float candidateKeyDiameter,
+        KanaEditPanelSide editPanelSide,
+        float editPanelMinX,
+        float editPanelMaxX,
+        float hysteresisMargin = 4f)
+    {
         float adjRow = CalculateAdjacentCenterDistance(rowCount, mainRingRadius);
         float rowGap = adjRow - rowKeyDiameter;
 
-        // サブリング中央(0,0)から斜め4方向(距離=subRingRadius)までの隙間
         float subCenterGap = subRingRadius - candidateKeyDiameter;
-        // サブリング斜め4方向同士の隣接距離 = sqrt(2) * subRingRadius
         float subOuterAdj = 1.41421356f * Mathf.Max(0f, subRingRadius);
         float subOuterGap = subOuterAdj - candidateKeyDiameter;
 
-        float mainRightEdge = mainRingRadius + rowKeyDiameter * 0.5f;
-        float mainToEditGap = editPanelMinX - mainRightEdge;
+        float mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
+        float mainToEditGap = editPanelSide == KanaEditPanelSide.Left
+            ? (-mainExtent) - editPanelMaxX
+            : editPanelMinX - mainExtent;
 
         float minSafeGap = Mathf.Max(0f, hysteresisMargin);
         return new KanaLayoutDiagnosticReport
