@@ -528,10 +528,59 @@ public struct KanaRingRotationLogic
 }
 
 /// <summary>
+/// 現行レイアウトのサイズ・間隔・干渉を診断した結果を表します（Phase 2.9.3）。
+/// </summary>
+public struct KanaLayoutDiagnosticReport
+{
+    public float RowAdjacentCenterDistance;
+    public float RowGap;
+    public float SubCenterToOuterGap;
+    public float SubOuterAdjacentGap;
+    public float MainRingToEditPanelGap;
+    public bool HasRowOverlap;
+    public bool HasSubRingOverlap;
+    public bool HasMainToEditOverlap;
+}
+
+/// <summary>
 /// 円形レイアウトおよび画面内クランプ・入力欄回避配置の純粋な幾何計算を提供します。
 /// </summary>
 public static class KanaRingLayoutMath
 {
+    public static KanaLayoutDiagnosticReport DiagnoseLayoutMetrics(
+        int rowCount,
+        float mainRingRadius,
+        float rowKeyDiameter,
+        float subRingRadius,
+        float candidateKeyDiameter,
+        float editPanelMinX,
+        float hysteresisMargin = 4f)
+    {
+        float adjRow = CalculateAdjacentCenterDistance(rowCount, mainRingRadius);
+        float rowGap = adjRow - rowKeyDiameter;
+
+        // サブリング中央(0,0)から斜め4方向(距離=subRingRadius)までの隙間
+        float subCenterGap = subRingRadius - candidateKeyDiameter;
+        // サブリング斜め4方向同士の隣接距離 = sqrt(2) * subRingRadius
+        float subOuterAdj = 1.41421356f * Mathf.Max(0f, subRingRadius);
+        float subOuterGap = subOuterAdj - candidateKeyDiameter;
+
+        float mainRightEdge = mainRingRadius + rowKeyDiameter * 0.5f;
+        float mainToEditGap = editPanelMinX - mainRightEdge;
+
+        float minSafeGap = Mathf.Max(0f, hysteresisMargin);
+        return new KanaLayoutDiagnosticReport
+        {
+            RowAdjacentCenterDistance = adjRow,
+            RowGap = rowGap,
+            SubCenterToOuterGap = subCenterGap,
+            SubOuterAdjacentGap = subOuterGap,
+            MainRingToEditPanelGap = mainToEditGap,
+            HasRowOverlap = rowGap < minSafeGap,
+            HasSubRingOverlap = subCenterGap < minSafeGap || subOuterGap < minSafeGap,
+            HasMainToEditOverlap = mainToEditGap < 2f
+        };
+    }
     public static Vector2 CalculateRingPosition(int index, int count, float radius, float startAngleDeg = 0f)
     {
         if (count <= 0)

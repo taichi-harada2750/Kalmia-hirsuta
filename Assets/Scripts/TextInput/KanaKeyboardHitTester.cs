@@ -130,6 +130,84 @@ public struct KanaRectHitArea
 }
 
 /// <summary>
+/// サブリング展開中の座標HitTest結果種別です（Phase 2.9）。
+/// </summary>
+public enum KanaSubRingHitKind
+{
+    /// <summary>候補間の狭い隙間、または疎な行の未割当候補位置。確定も取消も行いません。</summary>
+    None = 0,
+    /// <summary>表示中の有効な候補キー（中央あ段を含む）の範囲内。</summary>
+    Candidate = 1,
+    /// <summary>候補外接範囲＋取消余白の外側にある明確な取消領域。</summary>
+    CancelOutside = 2
+}
+
+/// <summary>
+/// サブリングの1候補キーの共通座標系における円形判定領域定義です。
+/// </summary>
+public struct KanaCandidateHitArea
+{
+    public KanaFlickDirection Direction;
+    public string Character;
+    public Vector2 Center;
+    public float Radius;
+
+    public bool IsValidCandidate => !string.IsNullOrEmpty(Character) && Radius > 0f;
+
+    public KanaCandidateHitArea(KanaFlickDirection direction, string character, Vector2 center, float radius)
+    {
+        Direction = direction;
+        Character = character ?? string.Empty;
+        Center = center;
+        Radius = Mathf.Max(0f, radius);
+    }
+}
+
+/// <summary>
+/// サブリング座標HitTestの決定的な結果を表します。
+/// </summary>
+public struct KanaSubRingHitResult
+{
+    public KanaSubRingHitKind Kind;
+    public KanaFlickDirection Direction;
+    public string Character;
+    public float DistanceToCenter;
+
+    public bool IsCandidate => Kind == KanaSubRingHitKind.Candidate && !string.IsNullOrEmpty(Character);
+    public bool IsCancelOutside => Kind == KanaSubRingHitKind.CancelOutside;
+
+    public static KanaSubRingHitResult None => new KanaSubRingHitResult
+    {
+        Kind = KanaSubRingHitKind.None,
+        Direction = KanaFlickDirection.Center,
+        Character = string.Empty,
+        DistanceToCenter = float.PositiveInfinity
+    };
+
+    public static KanaSubRingHitResult ForCandidate(KanaFlickDirection direction, string character, float distance)
+    {
+        return new KanaSubRingHitResult
+        {
+            Kind = KanaSubRingHitKind.Candidate,
+            Direction = direction,
+            Character = character ?? string.Empty,
+            DistanceToCenter = distance
+        };
+    }
+
+    public static KanaSubRingHitResult CancelOutside(float distanceFromSubRingCenter)
+    {
+        return new KanaSubRingHitResult
+        {
+            Kind = KanaSubRingHitKind.CancelOutside,
+            Direction = KanaFlickDirection.Center,
+            Character = string.Empty,
+            DistanceToCenter = distanceFromSubRingCenter
+        };
+    }
+}
+
+/// <summary>
 /// 物理Colliderに依存せず、カーソル中心座標と各キーのRectTransform領域から
 /// 常に最大1つの操作対象を決定的に算出する座標ベースHitTesterです。
 /// </summary>
@@ -239,6 +317,103 @@ public static class KanaKeyboardHitTester
         }
 
         return KanaHitTarget.None;
+    }
+
+    /// <summary>
+    /// サブリング展開中の表示候補（中央あ段を含む）と外側取消領域を、
+    /// 実際の表示中心・表示半径に基づく円形座標HitTestで決定的に判定します（Phase 2.9）。
+    /// 候補間の狭い隙間や未割当候補の位置では None を返し、誤確定も誤取消も行いません。
+    /// </summary>
+    public static KanaSubRingHitResult ResolveSubRingTarget(
+        Vector2 pointerLocal,
+        Vector2 subRingCenterLocal,
+        IReadOnlyList<KanaCandidateHitArea> candidates,
+        float candidateOuterRadius,
+        float cancelOuterMargin,
+        bool hasPreviousCandidate,
+        KanaFlickDirection previousDirection,
+        float hysteresisMargin = 4f,
+        float tieEpsilon = 0.01f)
+    {
+        float safeHysteresis = Mathf.Max(0f, hysteresisMargin);
+        float safeTieEps = Mathf.Max(0.0001f, tieEpsilon);
+
+        bool foundStrict = false;
+        KanaFlickDirection bestDir = KanaFlickDirection.Center;
+        string bestChar = string.Empty;
+        float bestDist = float.PositiveInfinity;
+        bool strictTied = false;
+        bool prevInTie = false;
+        string prevCharInTie = string.Empty;
+
+        bool prevWithinHysteresis = false;
+        string prevHysteresisChar = string.Empty;
+        float prevHysteresisDist = float.PositiveInfinity;
+
+        if (candidates != null)
+        {
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                KanaCandidateHitArea area = candidates[i];
+                if (!area.IsValidCandidate)
+                    continue;
+
+                float dist = (pointerLocal - area.Center).magnitude;
+                bool isPrev = hasPreviousCandidate && area.Direction == previousDirection;
+
+                if (dist <= area.Radius)
+                {
+                    if (!foundStrict || dist < bestDist - safeTieEps)
+                    {
+                        foundStrict = true;
+                        bestDir = area.Direction;
+                        bestChar = area.Character;
+                        bestDist = dist;
+                        strictTied = false;
+                        prevInTie = isPrev;
+                        prevCharInTie = isPrev ? area.Character : string.Empty;
+                    }
+                    else if (Mathf.Abs(dist - bestDist) <= safeTieEps)
+                    {
+                        strictTied = true;
+                        if (isPrev)
+                        {
+                            prevInTie = true;
+                            prevCharInTie = area.Character;
+                        }
+                    }
+                }
+                else if (isPrev && safeHysteresis > 0f && dist <= area.Radius + safeHysteresis)
+                {
+                    prevWithinHysteresis = true;
+                    prevHysteresisChar = area.Character;
+                    prevHysteresisDist = dist;
+                }
+            }
+        }
+
+        if (foundStrict)
+        {
+            if (strictTied)
+            {
+                if (prevInTie)
+                    return KanaSubRingHitResult.ForCandidate(previousDirection, prevCharInTie, bestDist);
+                return KanaSubRingHitResult.None;
+            }
+
+            return KanaSubRingHitResult.ForCandidate(bestDir, bestChar, bestDist);
+        }
+
+        if (prevWithinHysteresis)
+            return KanaSubRingHitResult.ForCandidate(previousDirection, prevHysteresisChar, prevHysteresisDist);
+
+        // どの候補円にも入っていない場合、外接半径＋取消余白の外側のみ取消領域とする
+        float distFromSubCenter = (pointerLocal - subRingCenterLocal).magnitude;
+        float cancelThreshold = Mathf.Max(0f, candidateOuterRadius) + Mathf.Max(0f, cancelOuterMargin);
+        if (distFromSubCenter > cancelThreshold)
+            return KanaSubRingHitResult.CancelOutside(distFromSubCenter);
+
+        return KanaSubRingHitResult.None;
     }
 
     private static void EvaluateStrictCandidate(

@@ -5,6 +5,7 @@ using KIS.Output;
 
 /// <summary>
 /// かな文字盤の入力状態機械を表します。
+/// 既存enumのシリアライズ互換を保つため、0..7 の番号は変更しません。
 /// </summary>
 public enum KanaInputState
 {
@@ -15,13 +16,16 @@ public enum KanaInputState
     FlickSelecting = 4,
     ActionGrabbed = 5,
     RingRotating = 6,
-    Closing = 7
+    Closing = 7,
+    SubRingWaiting = 8,
+    SubRingCandidateGrabbed = 9,
+    SubRingCancelGrabbed = 10
 }
 
 /// <summary>
 /// 座標ベースHitTest、手の役割分離（文字・編集担当手と回転担当手）、
 /// 既存リングUI（RingScrollController_Angular）と同一作用機序の回転操作、
-/// および5方向フリック入力を一元管理します。
+/// および連続フリック＋展開後直接選択＋外側取消を備えた5方向入力を一元管理します。
 /// </summary>
 public class KanaRingController : MonoBehaviour
 {
@@ -59,15 +63,15 @@ public class KanaRingController : MonoBehaviour
     [Tooltip("Grab開始瞬間の座標揺れで境界外へ外れた場合に直近の安定Hover候補を許容する最大秒数。")]
     [SerializeField] private float grabHoverGraceSeconds = 0.12f;
 
-    [Header("Sub Ring & Flick Tuning")]
+    [Header("Sub Ring & Direct/Continuous Selection (Phase 2.9)")]
     [Tooltip("行を掴んでからサブリングを展開するまでの短い猶予時間（秒）。展開前に正常Releaseした場合は中央文字を確定します。")]
     [SerializeField] private float subRingExpandDelay = 0.15f;
-    [Tooltip("サブリング中心（サブリング親のローカル座標）からこの距離未満なら中央文字を選択します。")]
-    [SerializeField] private float deadZone = 22f;
-    [Tooltip("中央へ復帰する際の距離ヒステリシス（ローカル単位）。復帰半径は deadZone - deadZoneHysteresis となります。")]
-    [SerializeField] private float deadZoneHysteresis = 4f;
-    [Tooltip("象限境界でのチラつきを防ぐ角度ヒステリシス（度）。")]
-    [SerializeField] private float angleHysteresisDeg = 10f;
+    [Tooltip("展開後に連続フリック操作とみなすための意図的な移動閾値（Canvasローカル単位）。この距離未満で最初のReleaseをした場合は確定せず直接選択待ちへ移行します。")]
+    [SerializeField] private float subRingContinuousMoveThreshold = 10f;
+    [Tooltip("サブリング候補キーの円形HitTest境界ヒステリシス余白（Canvasローカル単位）。")]
+    [SerializeField] private float subRingCandidateHysteresis = 4f;
+    [Tooltip("展開中の候補外接範囲から外側取消領域が始まるまでの余白（Canvasローカル単位）。候補間の隙間は取消領域になりません。")]
+    [SerializeField] private float subRingCancelOuterMargin = 18f;
 
     [Header("Main Ring Rotation (RingScrollController_Angular Compatible)")]
     [SerializeField] private bool enableRingRotation = true;
@@ -96,6 +100,7 @@ public class KanaRingController : MonoBehaviour
 
     private readonly List<KanaCircleHitArea> circleHitBuffer = new List<KanaCircleHitArea>(12);
     private readonly List<KanaRectHitArea> rectHitBuffer = new List<KanaRectHitArea>(12);
+    private readonly List<KanaCandidateHitArea> candidateHitBuffer = new List<KanaCandidateHitArea>(5);
     private readonly Dictionary<KISHand, Transform> liveCursorCache = new Dictionary<KISHand, Transform>();
 
     private KanaInputState state = KanaInputState.Hidden;
@@ -110,12 +115,15 @@ public class KanaRingController : MonoBehaviour
     private KanaHitTarget lastStableHoverTarget = KanaHitTarget.None;
     private float lastStableHoverTime = -10f;
 
+    private KanaSubRingHitResult currentSubRingHit = KanaSubRingHitResult.None;
+    private KanaSubRingHitResult lastStableSubRingCandidate = KanaSubRingHitResult.None;
+    private float lastStableSubRingCandidateTime = -10f;
+
     private long activeOperationId;
     private Vector2 grabStartLocalPosition;
     private Vector2 flickOriginLocalPosition;
     private Vector2 subRingExpandHandLocalPosition;
-    private bool subRingOriginWasClamped;
-    private bool hasMovedSinceSubRingExpand;
+    private bool hasIntentionalFlickMove;
     private Vector2 lastTrackedInputHandLocal;
     private float grabStartTime;
     private KanaRow? selectedRow;
@@ -131,6 +139,9 @@ public class KanaRingController : MonoBehaviour
     public KISHand EffectiveInputHand => effectiveInputHand;
     public KISHand EffectiveRotationHand => effectiveRotationHand;
     public KanaHitTarget CurrentHoverTarget => currentHoverTarget;
+    public KanaSubRingHitResult CurrentSubRingHit => currentSubRingHit;
+    public float SubRingCandidateHysteresis => subRingCandidateHysteresis;
+    public float SubRingCancelOuterMargin => subRingCancelOuterMargin;
 
     public KanaRowEntry[] GetRowEntries()
     {
@@ -144,17 +155,11 @@ public class KanaRingController : MonoBehaviour
             textInputController = target;
     }
 
-    /// <summary>
-    /// 互換維持用（Phase 2.7では召喚手と文字入力担当手を強制一致させず、役割設定に従います）。
-    /// </summary>
     public void SetActiveSessionHand(KISHand hand)
     {
         LogDiag($"Summon hand noted: {hand} (input={effectiveInputHand}, rotation={effectiveRotationHand})");
     }
 
-    /// <summary>
-    /// 非操作時にのみ左右の手の役割を入れ替えます。
-    /// </summary>
     public bool SetSwapHandRoles(bool swap)
     {
         if (state != KanaInputState.Hidden && state != KanaInputState.Ready && state != KanaInputState.AwaitRelease)
@@ -182,6 +187,14 @@ public class KanaRingController : MonoBehaviour
     private bool IsRotationAvailable()
     {
         return enableRingRotation && effectiveRotationHand != effectiveInputHand;
+    }
+
+    private bool IsSubRingOpenState()
+    {
+        return state == KanaInputState.FlickSelecting ||
+               state == KanaInputState.SubRingWaiting ||
+               state == KanaInputState.SubRingCandidateGrabbed ||
+               state == KanaInputState.SubRingCancelGrabbed;
     }
 
     private void Awake()
@@ -228,11 +241,9 @@ public class KanaRingController : MonoBehaviour
             return;
         }
 
-        // 非操作時のみInspectorでの左右役割変更を安全に反映
         if (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease)
             SyncHandRoles();
 
-        // 両手のガード状態およびOpenHandデバウンス状態を時間経過込みで更新
         bool wasInputUnlocked = inputHandGuard.IsUnlocked;
         PollGuardUnlock(effectiveInputHand, ref inputHandGuard);
         if (kisManager != null && kisManager.TryGetHandState(effectiveInputHand, out KISHandState inputState))
@@ -274,14 +285,7 @@ public class KanaRingController : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// 互換維持用（Phase 2.7では物理Collider接触を選択決定に使用しません）。
-    /// </summary>
     public void SetRowHover(KanaRow row, KISHand hand, bool isHovering) { }
-
-    /// <summary>
-    /// 互換維持用（Phase 2.7では物理Collider接触を選択決定に使用しません）。
-    /// </summary>
     public void SetActionHover(KanaEditAction action, KISHand hand, bool isHovering) { }
 
     private void HandleKeyboardShown()
@@ -302,15 +306,14 @@ public class KanaRingController : MonoBehaviour
         if (!IsKeyboardVisible())
             return;
 
-        // 1. 回転担当手のGrab：既存リングUI（RingScrollController_Angular）と同一の作用機序。
-        //    キー上であっても回転を優先し、文字キーHitTestは一切実行しない。
+        // 1. 回転担当手のGrab：サブリング展開中・文字操作中を除き、Ready時のみ既存リング同一方式で回転開始
         if (IsRotationAvailable() && data.hand == effectiveRotationHand)
         {
             HandleRotationHandGrab(data);
             return;
         }
 
-        // 2. 文字・編集担当手のGrab：座標ベースHitTestで単一ターゲットをロック。
+        // 2. 文字・編集担当手のGrab
         if (data.hand == effectiveInputHand)
         {
             HandleInputHandGrab(data);
@@ -328,7 +331,6 @@ public class KanaRingController : MonoBehaviour
             return;
         }
 
-        // 文字・編集の操作中は回転を一切開始しない（完全排他）
         if (state != KanaInputState.Ready)
         {
             LogDiag($"Rotation Grab ignored: busy in state={state}");
@@ -338,7 +340,6 @@ public class KanaRingController : MonoBehaviour
         Vector3 cursorWorld = ResolvePointerWorldPosition(effectiveRotationHand, data.position);
         Vector2 handLocal = ConvertHandWorldToKeyboardLocal(cursorWorld);
 
-        // 慣性中でも現在の回転角を保持したまま滑らかに回転を再開
         rotationLogic.BeginDrag(handLocal);
         state = KanaInputState.RingRotating;
         ClearHoverTarget();
@@ -355,7 +356,13 @@ public class KanaRingController : MonoBehaviour
             return;
         }
 
-        // 回転担当手がGrab中（RingRotating）は文字・編集操作を開始しない
+        // Phase 2.9: サブリング待機中の新規Grab（直接候補選択 or 外側取消）
+        if (state == KanaInputState.SubRingWaiting)
+        {
+            HandleSubRingWaitingGrab(data);
+            return;
+        }
+
         if (state != KanaInputState.Ready)
         {
             LogDiag($"Input Grab ignored: state={state}");
@@ -382,7 +389,6 @@ public class KanaRingController : MonoBehaviour
         if (!target.IsValid && lastStableHoverTarget.IsValid &&
             Time.time - lastStableHoverTime <= Mathf.Max(0f, grabHoverGraceSeconds))
         {
-            // Grab開始瞬間の軽微な座標揺れに限り直近の安定Hover候補を採用
             target = lastStableHoverTarget;
             LogDiag($"Input Grab used grace hover target={target}");
         }
@@ -442,6 +448,58 @@ public class KanaRingController : MonoBehaviour
         }
     }
 
+    private void HandleSubRingWaitingGrab(HandData data)
+    {
+        if (!inputOperationGate.TryBeginOperation(data.isTracked, out long opId))
+        {
+            LogDiag($"SubRingWaiting Grab rejected by operationGate (stableOpenHand={inputOperationGate.HasStableOpenHand})");
+            return;
+        }
+
+        Vector3 cursorWorld = ResolvePointerWorldPosition(effectiveInputHand, data.position);
+        Vector2 subLocal = ConvertHandWorldToSubRingParentLocal(cursorWorld);
+
+        KanaSubRingHitResult hit = EvaluateSubRingHitTest(
+            subLocal,
+            currentSubRingHit.IsCandidate,
+            currentSubRingHit.Direction);
+
+        // Grab開始瞬間の軽微な座標揺れに限り直近の安定候補を許容（取消には流用しない）
+        if (hit.Kind == KanaSubRingHitKind.None && lastStableSubRingCandidate.IsCandidate &&
+            Time.time - lastStableSubRingCandidateTime <= Mathf.Max(0f, grabHoverGraceSeconds))
+        {
+            hit = lastStableSubRingCandidate;
+            LogDiag($"Op#{opId} SubRingWaiting Grab used grace candidate={hit.Direction}('{hit.Character}')");
+        }
+
+        if (hit.IsCandidate)
+        {
+            activeOperationId = opId;
+            currentSubRingHit = hit;
+            selectedDirection = hit.Direction;
+            selectedCharacter = hit.Character;
+            state = KanaInputState.SubRingCandidateGrabbed;
+            RefreshCandidateSelectionFeedback();
+            LogDiag($"Op#{opId} SubRingCandidateGrabbed: dir={hit.Direction}, char='{hit.Character}'");
+            return;
+        }
+
+        if (hit.IsCancelOutside && !IsPointInsideProtectedExternalArea(subLocal))
+        {
+            activeOperationId = opId;
+            currentSubRingHit = hit;
+            selectedCharacter = null;
+            state = KanaInputState.SubRingCancelGrabbed;
+            RefreshCandidateSelectionFeedback();
+            LogDiag($"Op#{opId} SubRingCancelGrabbed at subLocal={subLocal}");
+            return;
+        }
+
+        // 候補間の狭い隙間・未割当候補位置・保護領域では確定も取消もせず待機を維持
+        inputOperationGate.CancelOperation();
+        LogDiag($"Op#{opId} SubRingWaiting Grab ignored (gap/unassigned/protected area at subLocal={subLocal})");
+    }
+
     private void HandleRelease(HandData data)
     {
         if (!IsKeyboardVisible())
@@ -450,7 +508,7 @@ public class KanaRingController : MonoBehaviour
             return;
         }
 
-        // 1. 回転担当手のRelease：回転終了のみ。文字・編集は絶対に確定しない。
+        // 1. 回転担当手のRelease：回転終了のみ。文字・編集・サブリング確定には一切干渉しない。
         if (IsRotationAvailable() && data.hand == effectiveRotationHand)
         {
             if (!data.isTracked)
@@ -483,8 +541,12 @@ public class KanaRingController : MonoBehaviour
             inputHandGuard.RequireOpenHandAfterTrackingLoss();
             inputOperationGate.CancelOperation();
             ClearHoverTarget();
-            if (state == KanaInputState.RowGrabbed || state == KanaInputState.FlickSelecting || state == KanaInputState.ActionGrabbed)
+            if (state == KanaInputState.RowGrabbed ||
+                state == KanaInputState.ActionGrabbed ||
+                IsSubRingOpenState())
+            {
                 CancelInputOperation();
+            }
             return;
         }
 
@@ -499,7 +561,6 @@ public class KanaRingController : MonoBehaviour
                     string centerChar = activeRowEntry.GetCharacter(KanaFlickDirection.Center);
                     if (inputOperationGate.TryConsumeForCommit(opId, data.isTracked))
                     {
-                        // 状態を先にReadyへ戻してから1回のみ挿入（再入・重複イベントを完全無害化）
                         TransitionToReady();
                         CommitCharacter(centerChar, opId, "quick_tap");
                     }
@@ -512,20 +573,32 @@ public class KanaRingController : MonoBehaviour
                 break;
 
             case KanaInputState.FlickSelecting:
+                HandleFlickSelectingRelease(opId, data.isTracked);
+                break;
+
+            case KanaInputState.SubRingCandidateGrabbed:
                 {
-                    // Releaseフレームの不安定な座標で再選択せず、追跡中に最後に安定選択されていた有効候補を一度だけ確定
-                    string commitChar = selectedCharacter;
-                    KanaFlickDirection commitDir = selectedDirection;
+                    string lockedChar = selectedCharacter;
+                    KanaFlickDirection lockedDir = selectedDirection;
                     if (inputOperationGate.TryConsumeForCommit(opId, data.isTracked))
                     {
                         TransitionToReady();
-                        CommitCharacter(commitChar, opId, $"flick_{commitDir}");
+                        CommitCharacter(lockedChar, opId, $"direct_{lockedDir}");
                     }
                     else
                     {
-                        LogDiag($"Op#{opId} Flick Release ignored (already consumed or invalid)");
                         TransitionToReady();
                     }
+                }
+                break;
+
+            case KanaInputState.SubRingCancelGrabbed:
+                {
+                    if (inputOperationGate.TryConsumeForCommit(opId, data.isTracked))
+                    {
+                        LogDiag($"Op#{opId} SubRing cancelled via outside Grab->Release");
+                    }
+                    TransitionToReady();
                 }
                 break;
 
@@ -554,6 +627,48 @@ public class KanaRingController : MonoBehaviour
                 }
                 break;
         }
+    }
+
+    private void HandleFlickSelectingRelease(long opId, bool isTracked)
+    {
+        // 1. 展開後、意図的な移動をせずに最初のRelease → 文字は確定せず、サブリングを表示したまま直接選択待ちへ
+        if (!hasIntentionalFlickMove)
+        {
+            inputOperationGate.CancelOperation();
+            LogDiag($"Op#{opId} SubRing kept open for direct selection (released without intentional move)");
+            TransitionToSubRingWaiting();
+            return;
+        }
+
+        // 2. 意図的な移動後：最後の安定状態（Releaseフレームの座標で再判定しない）に応じて確定・取消・待機
+        if (currentSubRingHit.IsCandidate)
+        {
+            string commitChar = currentSubRingHit.Character;
+            KanaFlickDirection commitDir = currentSubRingHit.Direction;
+            if (inputOperationGate.TryConsumeForCommit(opId, isTracked))
+            {
+                TransitionToReady();
+                CommitCharacter(commitChar, opId, $"continuous_{commitDir}");
+            }
+            else
+            {
+                TransitionToReady();
+            }
+            return;
+        }
+
+        if (currentSubRingHit.IsCancelOutside)
+        {
+            inputOperationGate.CancelOperation();
+            LogDiag($"Op#{opId} Continuous flick cancelled in outside area");
+            TransitionToReady();
+            return;
+        }
+
+        // 候補間の隙間・未割当候補上で離した場合：誤確定も意図しない取消もせず待機へ
+        inputOperationGate.CancelOperation();
+        LogDiag($"Op#{opId} Continuous flick released on gap/unassigned; staying in SubRingWaiting");
+        TransitionToSubRingWaiting();
     }
 
     private void HandleHandStateUpdated(KISHandState handState)
@@ -605,7 +720,9 @@ public class KanaRingController : MonoBehaviour
             inputHandGuard.RequireOpenHandAfterTrackingLoss();
             inputOperationGate.CancelOperation();
             ClearHoverTarget();
-            if (state == KanaInputState.RowGrabbed || state == KanaInputState.FlickSelecting || state == KanaInputState.ActionGrabbed)
+            if (state == KanaInputState.RowGrabbed ||
+                state == KanaInputState.ActionGrabbed ||
+                IsSubRingOpenState())
             {
                 LogDiag($"Op#{activeOperationId} Input hand tracking lost during state={state}; cancelling");
                 CancelInputOperation();
@@ -640,7 +757,12 @@ public class KanaRingController : MonoBehaviour
         else if (state == KanaInputState.FlickSelecting && handState.isGrabbing)
         {
             Vector2 subLocal = ConvertHandWorldToSubRingParentLocal(inputCursorWorld);
-            UpdateFlickSelection(subLocal);
+            UpdateContinuousFlickSelection(subLocal);
+        }
+        else if (state == KanaInputState.SubRingWaiting && !handState.isGrabbing)
+        {
+            Vector2 subLocal = ConvertHandWorldToSubRingParentLocal(inputCursorWorld);
+            UpdateSubRingWaitingHover(subLocal);
         }
     }
 
@@ -679,6 +801,22 @@ public class KanaRingController : MonoBehaviour
         SetActionKeysInteractable(true);
         RefreshRowKeyVisuals();
         RefreshActionKeyVisuals();
+    }
+
+    private void TransitionToSubRingWaiting()
+    {
+        activeOperationId = 0;
+        hasIntentionalFlickMove = false;
+        currentSubRingHit = KanaSubRingHitResult.None;
+        lastStableSubRingCandidate = KanaSubRingHitResult.None;
+        lastStableSubRingCandidateTime = -10f;
+        selectedCharacter = null;
+
+        state = KanaInputState.SubRingWaiting;
+        SetSubRingVisible(true);
+        SetActionKeysInteractable(false);
+        RefreshRowKeyVisuals();
+        RefreshCandidateSelectionFeedback();
     }
 
     private void CancelInputOperation()
@@ -726,11 +864,13 @@ public class KanaRingController : MonoBehaviour
         activeAction = null;
         selectedDirection = KanaFlickDirection.Center;
         selectedCharacter = null;
+        currentSubRingHit = KanaSubRingHitResult.None;
+        lastStableSubRingCandidate = KanaSubRingHitResult.None;
+        lastStableSubRingCandidateTime = -10f;
         grabStartLocalPosition = Vector2.zero;
         flickOriginLocalPosition = Vector2.zero;
         subRingExpandHandLocalPosition = Vector2.zero;
-        subRingOriginWasClamped = false;
-        hasMovedSinceSubRingExpand = false;
+        hasIntentionalFlickMove = false;
         grabStartTime = 0f;
         ClearCandidateSelectionFeedback();
     }
@@ -760,10 +900,6 @@ public class KanaRingController : MonoBehaviour
         lastStableHoverTime = -10f;
     }
 
-    /// <summary>
-    /// 現在の表示中かつ操作可能な全行キー（円形・回転反映済み）および全編集/閉じるキー（矩形）を
-    /// 共通座標系（keyboardRectローカル）で評価し、単一のターゲットを決定的に返します。
-    /// </summary>
     private KanaHitTarget EvaluateHitTest(Vector2 pointerKeyboardLocal, KanaHitTarget previousTarget)
     {
         if (ringLayout == null || keyboardPresenter == null || keyboardPresenter.KeyboardRect == null)
@@ -821,6 +957,75 @@ public class KanaRingController : MonoBehaviour
             hitTestHysteresisMargin);
     }
 
+    /// <summary>
+    /// 現在表示中の各KanaCharacterViewの実際のRectTransformから、
+    /// サブリング親の共通ローカル座標系で候補キー（中央含む）と外側取消領域を判定します。
+    /// </summary>
+    private KanaSubRingHitResult EvaluateSubRingHitTest(
+        Vector2 pointerSubParentLocal,
+        bool hasPreviousCandidate,
+        KanaFlickDirection previousDirection)
+    {
+        if (ringLayout == null || ringLayout.SubRingContainer == null)
+            return KanaSubRingHitResult.None;
+
+        RectTransform subParent = ringLayout.SubRingContainer.parent as RectTransform;
+        if (subParent == null)
+            return KanaSubRingHitResult.None;
+
+        candidateHitBuffer.Clear();
+        IReadOnlyList<KanaCharacterView> views = ringLayout.CandidateViews;
+        for (int i = 0; i < views.Count; i++)
+        {
+            KanaCharacterView view = views[i];
+            if (view == null || !view.gameObject.activeInHierarchy || !view.HasCharacter)
+                continue;
+
+            RectTransform rt = view.GetComponent<RectTransform>();
+            if (rt == null)
+                continue;
+
+            Vector3 centerWorld = rt.TransformPoint(rt.rect.center);
+            Vector3 centerLocal3 = subParent.InverseTransformPoint(centerWorld);
+            float radius = Mathf.Min(rt.rect.width, rt.rect.height) * 0.5f;
+            candidateHitBuffer.Add(new KanaCandidateHitArea(
+                view.Direction,
+                view.Character,
+                new Vector2(centerLocal3.x, centerLocal3.y),
+                radius));
+        }
+
+        return KanaKeyboardHitTester.ResolveSubRingTarget(
+            pointerSubParentLocal,
+            flickOriginLocalPosition,
+            candidateHitBuffer,
+            ringLayout.GetSubRingHalfExtent(),
+            subRingCancelOuterMargin,
+            hasPreviousCandidate,
+            previousDirection,
+            subRingCandidateHysteresis);
+    }
+
+    private bool IsPointInsideProtectedExternalArea(Vector2 subParentLocal)
+    {
+        if (ringLayout == null || ringLayout.SubRingContainer == null)
+            return false;
+
+        RectTransform subParent = ringLayout.SubRingContainer.parent as RectTransform;
+        if (subParent == null)
+            return false;
+
+        // 入力欄領域は取消専用領域として占有しない
+        if (keyboardPresenter != null &&
+            keyboardPresenter.TryGetActiveInputFieldBoundsInRect(subParent, out Rect inputRect) &&
+            inputRect.Contains(subParentLocal))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     private void ExpandSubRingForSelectedRow()
     {
         if (!selectedRow.HasValue)
@@ -833,8 +1038,7 @@ public class KanaRingController : MonoBehaviour
         Vector2 subRingCenter = ComputeClampedSubRingCenter(grabStartLocalPosition);
         flickOriginLocalPosition = subRingCenter;
         subRingExpandHandLocalPosition = grabStartLocalPosition;
-        subRingOriginWasClamped = (subRingCenter - grabStartLocalPosition).magnitude > 0.5f;
-        hasMovedSinceSubRingExpand = false;
+        hasIntentionalFlickMove = false;
 
         if (ringLayout != null && ringLayout.SubRingContainer != null)
         {
@@ -846,11 +1050,15 @@ public class KanaRingController : MonoBehaviour
         SetActionKeysInteractable(false);
         RefreshRowKeyVisuals();
 
+        string centerCh = activeRowEntry.GetCharacter(KanaFlickDirection.Center);
         selectedDirection = KanaFlickDirection.Center;
-        selectedCharacter = activeRowEntry.TryGetCharacter(KanaFlickDirection.Center, out string centerCh) ? centerCh : null;
+        selectedCharacter = centerCh;
+        currentSubRingHit = !string.IsNullOrEmpty(centerCh)
+            ? KanaSubRingHitResult.ForCandidate(KanaFlickDirection.Center, centerCh, 0f)
+            : KanaSubRingHitResult.None;
         RefreshCandidateSelectionFeedback();
 
-        LogDiag($"Op#{activeOperationId} SubRing expanded: row={selectedRow.Value}, origin={flickOriginLocalPosition}, clamped={subRingOriginWasClamped}");
+        LogDiag($"Op#{activeOperationId} SubRing expanded: row={selectedRow.Value}, origin={flickOriginLocalPosition}");
     }
 
     private Vector2 ComputeClampedSubRingCenter(Vector2 desiredCenter)
@@ -889,36 +1097,62 @@ public class KanaRingController : MonoBehaviour
         }
     }
 
-    private void UpdateFlickSelection(Vector2 currentSubParentLocal)
+    private void UpdateContinuousFlickSelection(Vector2 currentSubParentLocal)
     {
         if (state != KanaInputState.FlickSelecting || !selectedRow.HasValue)
             return;
 
-        // 画面端クランプによってサブリング中心がGrab位置から移動した場合でも、
-        // 展開直後に静止している手があ段（中央）から勝手に外れないよう保護する。
-        if (subRingOriginWasClamped && !hasMovedSinceSubRingExpand)
+        if (!hasIntentionalFlickMove)
         {
-            if ((currentSubParentLocal - subRingExpandHandLocalPosition).magnitude < 6f)
-            {
-                selectedDirection = KanaFlickDirection.Center;
-                selectedCharacter = activeRowEntry.TryGetCharacter(KanaFlickDirection.Center, out string centerCh) ? centerCh : null;
-                RefreshCandidateSelectionFeedback();
+            float moveThreshold = Mathf.Max(1f, subRingContinuousMoveThreshold);
+            if ((currentSubParentLocal - subRingExpandHandLocalPosition).magnitude < moveThreshold)
                 return;
-            }
-            hasMovedSinceSubRingExpand = true;
+
+            hasIntentionalFlickMove = true;
         }
 
-        Vector2 delta = currentSubParentLocal - flickOriginLocalPosition;
+        KanaSubRingHitResult hit = EvaluateSubRingHitTest(
+            currentSubParentLocal,
+            currentSubRingHit.IsCandidate,
+            currentSubRingHit.Direction);
 
-        KanaFlickDirection nextDirection = KanaFlickDirectionResolver.Resolve(
-            delta,
-            selectedDirection,
-            deadZone,
-            deadZoneHysteresis,
-            angleHysteresisDeg);
+        currentSubRingHit = hit;
+        if (hit.IsCandidate)
+        {
+            selectedDirection = hit.Direction;
+            selectedCharacter = hit.Character;
+        }
+        else
+        {
+            selectedCharacter = null;
+        }
 
-        selectedDirection = nextDirection;
-        selectedCharacter = activeRowEntry.TryGetCharacter(nextDirection, out string ch) ? ch : null;
+        RefreshCandidateSelectionFeedback();
+    }
+
+    private void UpdateSubRingWaitingHover(Vector2 currentSubParentLocal)
+    {
+        if (state != KanaInputState.SubRingWaiting || !selectedRow.HasValue)
+            return;
+
+        KanaSubRingHitResult hit = EvaluateSubRingHitTest(
+            currentSubParentLocal,
+            currentSubRingHit.IsCandidate,
+            currentSubRingHit.Direction);
+
+        currentSubRingHit = hit;
+        if (hit.IsCandidate)
+        {
+            selectedDirection = hit.Direction;
+            selectedCharacter = hit.Character;
+            lastStableSubRingCandidate = hit;
+            lastStableSubRingCandidateTime = Time.time;
+        }
+        else
+        {
+            selectedCharacter = null;
+        }
+
         RefreshCandidateSelectionFeedback();
     }
 
@@ -1114,7 +1348,7 @@ public class KanaRingController : MonoBehaviour
 
     private void RefreshRowKeyVisuals()
     {
-        bool selectingRow = state == KanaInputState.RowGrabbed || state == KanaInputState.FlickSelecting;
+        bool selectingRow = state == KanaInputState.RowGrabbed || IsSubRingOpenState();
         bool inputLocked = !inputHandGuard.IsUnlocked;
 
         foreach (KeyValuePair<KanaRow, KanaRowTrigger> pair in rowTriggerMap)
@@ -1156,12 +1390,18 @@ public class KanaRingController : MonoBehaviour
         if (ringLayout == null)
             return;
 
+        bool isCancelPreview = currentSubRingHit.IsCancelOutside || state == KanaInputState.SubRingCancelGrabbed;
+        bool hasSelectedCandidate = currentSubRingHit.IsCandidate || state == KanaInputState.SubRingCandidateGrabbed;
+
         IReadOnlyList<KanaCharacterView> views = ringLayout.CandidateViews;
         for (int i = 0; i < views.Count; i++)
         {
             KanaCharacterView view = views[i];
             if (view != null)
-                view.SetSelected(view.HasCharacter && view.Direction == selectedDirection);
+            {
+                bool isSelected = hasSelectedCandidate && view.HasCharacter && view.Direction == selectedDirection;
+                view.SetVisualState(isSelected, isCancelPreview);
+            }
         }
     }
 
@@ -1174,7 +1414,7 @@ public class KanaRingController : MonoBehaviour
         for (int i = 0; i < views.Count; i++)
         {
             if (views[i] != null)
-                views[i].SetSelected(false);
+                views[i].SetVisualState(false, false);
         }
     }
 
@@ -1285,14 +1525,16 @@ public class KanaRingController : MonoBehaviour
         if (!showDebugGizmos || ringLayout == null)
             return;
 
-        if (state == KanaInputState.FlickSelecting && ringLayout.SubRingContainer != null)
+        if (IsSubRingOpenState() && ringLayout.SubRingContainer != null)
         {
             Transform parent = ringLayout.SubRingContainer.parent;
             if (parent != null)
             {
                 Vector3 originWorld = parent.TransformPoint(new Vector3(flickOriginLocalPosition.x, flickOriginLocalPosition.y, 0f));
                 Gizmos.color = Color.green;
-                Gizmos.DrawWireSphere(originWorld, 6f);
+                Gizmos.DrawWireSphere(originWorld, ringLayout.GetSubRingHalfExtent());
+                Gizmos.color = Color.red;
+                Gizmos.DrawWireSphere(originWorld, ringLayout.GetSubRingHalfExtent() + subRingCancelOuterMargin);
             }
         }
 

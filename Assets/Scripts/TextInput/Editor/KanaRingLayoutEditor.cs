@@ -11,17 +11,41 @@ public class KanaRingLayoutEditor : Editor
         KanaRingLayout layout = (KanaRingLayout)target;
         EditorGUILayout.Space(8f);
 
-        float adjacentDist = layout.GetAdjacentRowCenterDistance(10);
-        float gap = adjacentDist - layout.RowKeyDiameter;
-        MessageType msgType = gap >= 4f ? MessageType.Info : MessageType.Warning;
-        EditorGUILayout.HelpBox(
-            $"10行配置時の隣接中心間距離: {adjacentDist:F1} / キー直径: {layout.RowKeyDiameter:F1} / 余白: {gap:F1}",
-            msgType);
+        KanaRingController controller = layout.GetComponentInChildren<KanaRingController>(true);
+        if (controller == null)
+            controller = layout.GetComponentInParent<KanaRingController>();
+
+        float hysteresis = controller != null ? controller.SubRingCandidateHysteresis : 4f;
+        KanaLayoutDiagnosticReport report = layout.DiagnoseLayout(hysteresis);
+        layout.GetMainLayoutLocalBounds(out Vector2 boundsMin, out Vector2 boundsMax);
+        Vector2 totalSize = boundsMax - boundsMin;
+
+        bool hasWarning = report.HasRowOverlap || report.HasSubRingOverlap || report.HasMainToEditOverlap;
+        MessageType msgType = hasWarning ? MessageType.Warning : MessageType.Info;
+
+        string summary =
+            $"[メインリング] 隣接中心距離: {report.RowAdjacentCenterDistance:F1} / 直径: {layout.RowKeyDiameter:F1} / 余白: {report.RowGap:F1}\n" +
+            $"[サブリング] 中央-周辺余白: {report.SubCenterToOuterGap:F1} / 周辺間余白: {report.SubOuterAdjacentGap:F1} (ヒステリシス: {hysteresis:F1})\n" +
+            $"[干渉・外接] リング-編集キー余白: {report.MainRingToEditPanelGap:F1} / メイン全体サイズ: {totalSize.x:F1} x {totalSize.y:F1}";
+
+        if (report.HasRowOverlap)
+            summary += "\n⚠ 行キーの間隔が狭すぎます。mainRingRadiusを広げるかrowKeyDiameterを小さくしてください。";
+        if (report.HasSubRingOverlap)
+            summary += "\n⚠ サブリング候補が近接/重複しています。subRingRadiusとcandidateKeyDiameterを調整してください。";
+        if (report.HasMainToEditOverlap)
+            summary += "\n⚠ メインリングと右側編集キーが近接/干渉しています。editPanelOffset.xを調整してください。";
+
+        EditorGUILayout.HelpBox(summary, msgType);
+
+        if (GUILayout.Button("寸法を既存キーへ反映（再生成なし）"))
+        {
+            ApplyLayoutOnlyWithUndo(layout, controller);
+        }
 
         EditorGUILayout.BeginHorizontal();
         if (GUILayout.Button("キーボードUIを生成 / 再構築"))
         {
-            RebuildWithUndo(layout);
+            RebuildWithUndo(layout, controller);
         }
 
         if (GUILayout.Button("生成物をクリア"))
@@ -31,15 +55,38 @@ public class KanaRingLayoutEditor : Editor
         EditorGUILayout.EndHorizontal();
     }
 
-    private static void RebuildWithUndo(KanaRingLayout layout)
+    private static void ApplyLayoutOnlyWithUndo(KanaRingLayout layout, KanaRingController controller)
+    {
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Apply Kana Ring Layout Dimensions");
+
+        RectTransform[] rects = layout.GetComponentsInChildren<RectTransform>(true);
+        for (int i = 0; i < rects.Length; i++)
+            Undo.RecordObject(rects[i], "Update Key RectTransform");
+
+        BoxCollider[] colliders = layout.GetComponentsInChildren<BoxCollider>(true);
+        for (int i = 0; i < colliders.Length; i++)
+            Undo.RecordObject(colliders[i], "Update Key BoxCollider");
+
+        if (!layout.ApplyLayoutOnly(controller))
+        {
+            Debug.LogWarning("[KanaRingLayoutEditor] 反映対象の生成済みキーが見つかりませんでした。先に『キーボードUIを生成 / 再構築』を実行してください。", layout);
+        }
+        else
+        {
+            EditorUtility.SetDirty(layout);
+            Debug.Log("[KanaRingLayoutEditor] 現在のInspector寸法を既存キー（RectTransform / Font / Collider）へ反映しました。", layout);
+        }
+
+        Undo.CollapseUndoOperations(undoGroup);
+    }
+
+    private static void RebuildWithUndo(KanaRingLayout layout, KanaRingController controller)
     {
         Undo.IncrementCurrentGroup();
         int undoGroup = Undo.GetCurrentGroup();
         Undo.SetCurrentGroupName("Rebuild Kana Ring Keyboard UI");
-
-        KanaRingController controller = layout.GetComponentInChildren<KanaRingController>(true);
-        if (controller == null)
-            controller = layout.GetComponentInParent<KanaRingController>();
 
         KanaRowEntry[] rows = controller != null ? controller.GetRowEntries() : KanaTable.CreateDefaultRows();
         layout.Rebuild(

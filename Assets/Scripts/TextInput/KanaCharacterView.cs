@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// サブリングの1文字分の候補表示と選択フィードバックを担います。
+/// サブリングの1文字分の候補表示と選択・取消プレビューフィードバックを担います。
 /// 入力判定やTextInputControllerへの書き込みは行いません。
 /// </summary>
 public class KanaCharacterView : MonoBehaviour
@@ -14,8 +14,10 @@ public class KanaCharacterView : MonoBehaviour
     [SerializeField] private Image background;
     [SerializeField] private Color normalLabelColor = new Color(0.14f, 0.16f, 0.22f, 1f);
     [SerializeField] private Color selectedLabelColor = new Color(0.05f, 0.2f, 0.45f, 1f);
+    [SerializeField] private Color cancelPreviewLabelColor = new Color(0.45f, 0.35f, 0.35f, 0.55f);
     [SerializeField] private Color normalBackgroundColor = new Color(1f, 1f, 1f, 0.96f);
     [SerializeField] private Color selectedBackgroundColor = new Color(0.55f, 0.85f, 1f, 1f);
+    [SerializeField] private Color cancelPreviewBackgroundColor = new Color(0.95f, 0.85f, 0.85f, 0.65f);
     [SerializeField] private Vector3 selectedScale = new Vector3(1.18f, 1.18f, 1f);
 
     private Vector3 normalScale = Vector3.one;
@@ -54,9 +56,6 @@ public class KanaCharacterView : MonoBehaviour
         SetSelected(false);
     }
 
-    /// <summary>
-    /// 方向と文字を動的に設定します。疎な行の未割当方向（空文字）は非表示にします。
-    /// </summary>
     public void Configure(KanaFlickDirection flickDirection, string displayCharacter)
     {
         InitializeIfNeeded();
@@ -71,16 +70,45 @@ public class KanaCharacterView : MonoBehaviour
         SetSelected(false);
     }
 
-    public void SetSelected(bool selected)
+    public void SetFontSize(float fontSize)
     {
         InitializeIfNeeded();
-        bool effectiveSelected = selected && hasCharacter;
+        if (label == null)
+            return;
+
+        label.fontSize = fontSize;
+        if (label.enableAutoSizing)
+        {
+            label.fontSizeMin = Mathf.Max(8f, fontSize * 0.55f);
+            label.fontSizeMax = fontSize;
+        }
+    }
+
+    public void SetSelected(bool selected)
+    {
+        SetVisualState(selected, cancelPreview: false);
+    }
+
+    public void SetVisualState(bool selected, bool cancelPreview)
+    {
+        InitializeIfNeeded();
+        bool effectiveSelected = selected && hasCharacter && !cancelPreview;
 
         if (label != null)
-            label.color = effectiveSelected ? selectedLabelColor : normalLabelColor;
+        {
+            if (cancelPreview)
+                label.color = cancelPreviewLabelColor;
+            else
+                label.color = effectiveSelected ? selectedLabelColor : normalLabelColor;
+        }
 
         if (background != null)
-            background.color = effectiveSelected ? selectedBackgroundColor : normalBackgroundColor;
+        {
+            if (cancelPreview)
+                background.color = cancelPreviewBackgroundColor;
+            else
+                background.color = effectiveSelected ? selectedBackgroundColor : normalBackgroundColor;
+        }
 
         transform.localScale = effectiveSelected
             ? Vector3.Scale(normalScale, selectedScale)

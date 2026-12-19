@@ -232,6 +232,67 @@ public static class KanaTextInputSelfTests
         gate.UpdateHandState(1.47f, true, false, 0.06f);
         Assert(gate.TryBeginOperation(true, out long op3) && op3 == 3 && gate.TryConsumeForCommit(op3, true), "Op#3 succeeds");
 
+        // 12. Phase 2.9: サブリング候補HitTest（中央あ段・戻り・隙間・未割当・外側取消・サイズ変更）
+        Vector2 subCenter = new Vector2(10f, 20f);
+        float subR = 68f;
+        float candR = 21f; // diameter 42
+        List<KanaCandidateHitArea> aCandidates = new List<KanaCandidateHitArea>
+        {
+            new KanaCandidateHitArea(KanaFlickDirection.Center, "あ", subCenter, candR),
+            new KanaCandidateHitArea(KanaFlickDirection.TopRight, "い", subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.TopRight, subR), candR),
+            new KanaCandidateHitArea(KanaFlickDirection.BottomRight, "う", subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.BottomRight, subR), candR),
+            new KanaCandidateHitArea(KanaFlickDirection.BottomLeft, "え", subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.BottomLeft, subR), candR),
+            new KanaCandidateHitArea(KanaFlickDirection.TopLeft, "お", subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.TopLeft, subR), candR),
+        };
+        float outerRadius = subR + candR; // 89
+
+        KanaSubRingHitResult subCenterHit = KanaKeyboardHitTester.ResolveSubRingTarget(
+            subCenter + new Vector2(5f, -5f), subCenter, aCandidates, outerRadius, 18f, false, KanaFlickDirection.Center, 4f);
+        Assert(subCenterHit.IsCandidate && subCenterHit.Direction == KanaFlickDirection.Center && subCenterHit.Character == "あ",
+            "SubRing HitTest selects center A-dan directly");
+
+        // 他母音(い)から中央へ戻ったとき、ヒステリシスが中央復帰を妨げない
+        KanaSubRingHitResult backToCenter = KanaKeyboardHitTester.ResolveSubRingTarget(
+            subCenter + new Vector2(10f, 10f), subCenter, aCandidates, outerRadius, 18f, true, KanaFlickDirection.TopRight, 4f);
+        Assert(backToCenter.IsCandidate && backToCenter.Direction == KanaFlickDirection.Center && backToCenter.Character == "あ",
+            "SubRing HitTest returns cleanly from I to Center");
+
+        // 候補間の狭い隙間はNone（誤確定も誤取消もしない）
+        KanaSubRingHitResult subGap = KanaKeyboardHitTester.ResolveSubRingTarget(
+            subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.TopRight, 34f), subCenter, aCandidates, outerRadius, 18f, false, KanaFlickDirection.Center, 4f);
+        Assert(subGap.Kind == KanaSubRingHitKind.None, "SubRing gap returns None (neither commit nor cancel)");
+
+        // 明確な外側(89+18=107超)はCancelOutside
+        KanaSubRingHitResult subCancel = KanaKeyboardHitTester.ResolveSubRingTarget(
+            subCenter + new Vector2(120f, 0f), subCenter, aCandidates, outerRadius, 18f, false, KanaFlickDirection.Center, 4f);
+        Assert(subCancel.IsCancelOutside, "Outside margin returns CancelOutside");
+
+        // 疎な行(や行)の未割当方向(TopRight)はNone
+        List<KanaCandidateHitArea> yaCandidates = new List<KanaCandidateHitArea>
+        {
+            new KanaCandidateHitArea(KanaFlickDirection.Center, "や", subCenter, candR),
+            new KanaCandidateHitArea(KanaFlickDirection.BottomRight, "ゆ", subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.BottomRight, subR), candR),
+            new KanaCandidateHitArea(KanaFlickDirection.TopLeft, "よ", subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.TopLeft, subR), candR),
+        };
+        KanaSubRingHitResult yaUnassigned = KanaKeyboardHitTester.ResolveSubRingTarget(
+            subCenter + KanaTable.GetDirectionOffset(KanaFlickDirection.TopRight, subR), subCenter, yaCandidates, outerRadius, 18f, false, KanaFlickDirection.Center, 4f);
+        Assert(yaUnassigned.Kind == KanaSubRingHitKind.None, "Sparse row unassigned slot returns None");
+
+        // サイズ変更(candR 21 -> 26)がHitTestへ反映される
+        List<KanaCandidateHitArea> enlarged = new List<KanaCandidateHitArea>
+        {
+            new KanaCandidateHitArea(KanaFlickDirection.Center, "あ", subCenter, 26f)
+        };
+        KanaSubRingHitResult enlargedHit = KanaKeyboardHitTester.ResolveSubRingTarget(
+            subCenter + new Vector2(24f, 0f), subCenter, enlarged, subR + 26f, 18f, false, KanaFlickDirection.Center, 4f);
+        Assert(enlargedHit.IsCandidate && enlargedHit.Character == "あ", "Enlarged candidate diameter updates HitTest");
+
+        // 13. Phase 2.9: レイアウト診断
+        KanaLayoutDiagnosticReport diagOk = KanaRingLayoutMath.DiagnoseLayoutMetrics(10, 102f, 52f, 74f, 50f, 140f, 4f);
+        Assert(!diagOk.HasRowOverlap && !diagOk.HasSubRingOverlap && !diagOk.HasMainToEditOverlap, "Balanced enlarged layout passes diagnostics");
+        KanaLayoutDiagnosticReport diagCrowded = KanaRingLayoutMath.DiagnoseLayoutMetrics(10, 90f, 60f, 50f, 48f, 110f, 4f);
+        Assert(diagCrowded.HasRowOverlap && diagCrowded.HasSubRingOverlap && diagCrowded.HasMainToEditOverlap, "Crowded layout triggers all diagnostic warnings");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");

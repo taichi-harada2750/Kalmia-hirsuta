@@ -19,6 +19,10 @@ public class CloseButton : MonoBehaviour
     [Tooltip("かな文字盤などのグローバルUIロック中も、このUIだけは操作を許可します。")]
     [SerializeField] private bool ignoreGlobalInteractionLock;
 
+    [Header("判定補助設定")]
+    [SerializeField] private bool useProximityFallback = true;
+    [SerializeField] private float proximityThreshold = 10f;
+
     private bool blockInteraction = false;
     private bool isHovering = false;
     private string hoveringHand = "";

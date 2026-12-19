@@ -92,6 +92,8 @@ public class KanaRingLayout : MonoBehaviour
     public float CloseKeyDiameter => closeKeyDiameter;
     public float SubRingRadius => subRingRadius;
     public float CandidateKeyDiameter => candidateKeyDiameter;
+    public Vector2 EditPanelOffset => editPanelOffset;
+    public Vector2 EditKeySize => editKeySize;
 
     private struct EditKeySpec
     {
@@ -280,6 +282,43 @@ public class KanaRingLayout : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// 既存の生成済みキーを破棄・再生成せず、現在のInspector寸法（半径・キー径・フォント・Collider）を
+    /// すべての一貫した配置・サイズへ安全に反映します（Phase 2.9.3）。
+    /// </summary>
+    public bool ApplyLayoutOnly(KanaRingController controller = null, KanaRowEntry[] rows = null)
+    {
+        EnsureContainers();
+        CollectExistingGeneratedKeys();
+        if (rowTriggers.Count == 0 && candidateViews.Count == 0 && actionTriggers.Count == 0)
+            return false;
+
+        if (controller == null)
+            controller = GetComponentInChildren<KanaRingController>(true);
+        if (rows == null || rows.Length == 0)
+            rows = controller != null ? controller.GetRowEntries() : KanaTable.CreateDefaultRows();
+
+        ReparentCloseKeyToCenterControls();
+        ApplyConfigurationAndLayout(controller, rows);
+        return true;
+    }
+
+    /// <summary>
+    /// 現在の寸法設定に対する間隔・重複・干渉の診断レポートを返します（Phase 2.9.3）。
+    /// </summary>
+    public KanaLayoutDiagnosticReport DiagnoseLayout(float hysteresisMargin = 4f)
+    {
+        float editMinX = editPanelOffset.x - editKeySize.x * 0.5f;
+        return KanaRingLayoutMath.DiagnoseLayoutMetrics(
+            10,
+            mainRingRadius,
+            rowKeyDiameter,
+            subRingRadius,
+            candidateKeyDiameter,
+            editMinX,
+            hysteresisMargin);
+    }
+
     public void ApplyConfigurationAndLayout(KanaRingController controller, KanaRowEntry[] rows)
     {
         if (rows == null || rows.Length == 0)
@@ -302,12 +341,13 @@ public class KanaRingLayout : MonoBehaviour
             RectTransform rt = trigger.GetComponent<RectTransform>();
             Vector2 pos = KanaRingLayoutMath.CalculateRingPosition(i, rowCount, mainRingRadius, startAngleDeg);
             ConfigureCenteredRect(rt, pos, rowSize);
+            SyncLabelFontSize(trigger.gameObject, rowFontSize);
             SyncBoxCollider(trigger.gameObject, rowSize);
         }
 
         ApplyRowRingRotation(currentRingAngle);
 
-        // サブリング5候補を方向テーブルに従って配置（常に非回転・正立）
+        // サブリング5候補（中央あ段を含む）を方向テーブルとcandidateKeyDiameterに従って配置
         if (subRingContainer != null)
             subRingContainer.localRotation = Quaternion.identity;
 
@@ -321,6 +361,7 @@ public class KanaRingLayout : MonoBehaviour
             RectTransform rt = view.GetComponent<RectTransform>();
             Vector2 pos = KanaTable.GetDirectionOffset(view.Direction, subRingRadius);
             ConfigureCenteredRect(rt, pos, candSize);
+            view.SetFontSize(candidateFontSize);
         }
 
         // 中央「閉じる」キーとリング外編集キー群
@@ -339,6 +380,7 @@ public class KanaRingLayout : MonoBehaviour
             {
                 trigger.Configure(controller, KanaEditAction.Close, "閉じる");
                 ConfigureCenteredRect(rt, Vector2.zero, closeSize);
+                SyncLabelFontSize(trigger.gameObject, closeFontSize);
                 SyncBoxCollider(trigger.gameObject, closeSize);
             }
             else
@@ -351,6 +393,7 @@ public class KanaRingLayout : MonoBehaviour
                 float x = editPanelOffset.x + col * (editKeySize.x + editKeySpacing.x);
                 float y = editPanelOffset.y - row * (editKeySize.y + editKeySpacing.y);
                 ConfigureCenteredRect(rt, new Vector2(x, y), editKeySize);
+                SyncLabelFontSize(trigger.gameObject, editFontSize);
                 SyncBoxCollider(trigger.gameObject, editKeySize);
                 editIndex++;
             }
@@ -358,6 +401,23 @@ public class KanaRingLayout : MonoBehaviour
 
         if (subRingContainer != null)
             subRingContainer.SetAsLastSibling();
+    }
+
+    private static void SyncLabelFontSize(GameObject keyObj, float fontSize)
+    {
+        if (keyObj == null)
+            return;
+
+        TMP_Text tmp = keyObj.GetComponentInChildren<TMP_Text>(true);
+        if (tmp == null)
+            return;
+
+        tmp.fontSize = fontSize;
+        if (tmp.enableAutoSizing)
+        {
+            tmp.fontSizeMin = Mathf.Max(8f, fontSize * 0.55f);
+            tmp.fontSizeMax = fontSize;
+        }
     }
 
     /// <summary>
