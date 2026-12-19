@@ -326,6 +326,109 @@ public struct KanaSummonGuard
 }
 
 /// <summary>
+/// 1回のGrab→Release操作につき高々1回のみ確定を許可し、
+/// 追跡された安定したOpenHand（短いデバウンス）を経て次回新規Grabを受け付ける純粋ロジックです。
+/// </summary>
+public struct KanaInputOperationGate
+{
+    private long nextOperationId;
+    private long activeOperationId;
+    private bool isActive;
+    private bool isConsumed;
+    private bool hasStableOpenHand;
+    private float openHandStartTime;
+
+    public long ActiveOperationId => activeOperationId;
+    public bool IsActive => isActive;
+    public bool IsConsumed => isConsumed;
+    public bool HasStableOpenHand => hasStableOpenHand;
+
+    public void Reset()
+    {
+        activeOperationId = 0;
+        isActive = false;
+        isConsumed = true;
+        hasStableOpenHand = false;
+        openHandStartTime = -1f;
+    }
+
+    /// <summary>
+    /// 追跡状態とGrab状態から、安定したOpenHandの確認状態を更新します。
+    /// 追跡消失による疑似Releaseでは絶対にOpenHand確認扱いにしません。
+    /// </summary>
+    public void UpdateHandState(float currentTime, bool isTracked, bool isGrabbing, float openHandDebounceSeconds)
+    {
+        if (!isTracked)
+        {
+            hasStableOpenHand = false;
+            openHandStartTime = -1f;
+            return;
+        }
+
+        if (isGrabbing)
+        {
+            openHandStartTime = -1f;
+            return;
+        }
+
+        // 追跡された状態で手が開いている
+        if (openHandStartTime < 0f)
+            openHandStartTime = currentTime;
+
+        float debounce = Mathf.Max(0f, openHandDebounceSeconds);
+        if (currentTime - openHandStartTime >= debounce)
+            hasStableOpenHand = true;
+    }
+
+    /// <summary>
+    /// 安定したOpenHand確認済みの状態から新規操作を開始し、一回限りの操作IDを発行します。
+    /// </summary>
+    public bool TryBeginOperation(bool isTracked, out long operationId)
+    {
+        if (!isTracked || isActive || !hasStableOpenHand)
+        {
+            operationId = 0;
+            return false;
+        }
+
+        hasStableOpenHand = false;
+        openHandStartTime = -1f;
+        nextOperationId++;
+        activeOperationId = nextOperationId;
+        isActive = true;
+        isConsumed = false;
+        operationId = activeOperationId;
+        return true;
+    }
+
+    /// <summary>
+    /// 指定した操作IDの確定権を一度だけ消費します。
+    /// 重複通知・再入・未追跡Release・無効IDに対しては必ずfalseを返します。
+    /// </summary>
+    public bool TryConsumeForCommit(long operationId, bool isTracked)
+    {
+        if (!isTracked || !isActive || isConsumed || operationId <= 0 || operationId != activeOperationId)
+            return false;
+
+        // 再入や重複イベントを無害化するため、先に消費済みへ更新する
+        isConsumed = true;
+        isActive = false;
+        return true;
+    }
+
+    /// <summary>
+    /// 進行中の操作をキャンセルし、確定権を無効化します。
+    /// </summary>
+    public void CancelOperation()
+    {
+        isActive = false;
+        isConsumed = true;
+        hasStableOpenHand = false;
+        openHandStartTime = -1f;
+    }
+}
+
+/// <summary>
 /// 既存 RingScrollController_Angular と同様の角度差分＋デッドゾーン＋慣性減衰で
 /// メインリングの回転角を管理する純粋ロジックです。
 /// </summary>
@@ -778,6 +881,42 @@ public static class KanaRingLayoutMath
         if (regionIndex == 2) // Right
             return new Vector2(region.xMin - localBoundsMin.x, inputCenterY - localCenterOffsetY);
         return new Vector2(region.xMax - localBoundsMax.x, inputCenterY - localCenterOffsetY);
+    }
+
+    /// <summary>
+    /// サブリング中心を可視領域内かつ入力欄と重ならない範囲へクランプします。
+    /// 入力欄が上側にある場合のみ上端を制限し、入力欄より上にいる場合や不要な下押しを行いません。
+    /// </summary>
+    public static Vector2 ClampSubRingCenter(
+        Vector2 desiredCenter,
+        Rect visibleBounds,
+        bool hasInputField,
+        Rect inputFieldRect,
+        float halfExtent,
+        float inputFieldGap = 6f)
+    {
+        float safeExtent = Mathf.Max(0f, halfExtent);
+        float minX = visibleBounds.xMin + safeExtent;
+        float maxX = visibleBounds.xMax - safeExtent;
+        float minY = visibleBounds.yMin + safeExtent;
+        float maxY = visibleBounds.yMax - safeExtent;
+
+        if (hasInputField)
+        {
+            // 入力欄がサブリング希望位置より上側にある場合のみ、上端が入力欄下端を超えないよう制限する
+            float safeGap = Mathf.Max(0f, inputFieldGap);
+            if (desiredCenter.y < inputFieldRect.yMin &&
+                desiredCenter.y + safeExtent > inputFieldRect.yMin - safeGap)
+            {
+                float avoidInputMaxY = inputFieldRect.yMin - safeExtent - safeGap;
+                if (avoidInputMaxY >= minY)
+                    maxY = Mathf.Min(maxY, avoidInputMaxY);
+            }
+        }
+
+        float x = minX <= maxX ? Mathf.Clamp(desiredCenter.x, minX, maxX) : (minX + maxX) * 0.5f;
+        float y = minY <= maxY ? Mathf.Clamp(desiredCenter.y, minY, maxY) : (minY + maxY) * 0.5f;
+        return new Vector2(x, y);
     }
 
     private static Rect RectFromMinMax(float xMin, float yMin, float xMax, float yMax)

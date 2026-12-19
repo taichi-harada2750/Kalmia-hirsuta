@@ -17,6 +17,14 @@ public class RingScrollController_Angular : MonoBehaviour
 
     void Update()
     {
+        // 文字盤表示中など通常UIがロックされている間は、背後のアプリ起動リングを回転させない
+        if (UIInteractionLock.IsLocked)
+        {
+            isGrabbing = false;
+            currentVelocity = 0f;
+            return;
+        }
+
         Vector3 handPos = PalmDataManager.LeftPalm;
         bool grabbing = PalmDataManager.LeftGrabbing;
 

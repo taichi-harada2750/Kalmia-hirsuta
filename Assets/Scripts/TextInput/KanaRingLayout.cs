@@ -263,8 +263,14 @@ public class KanaRingLayout : MonoBehaviour
     /// </summary>
     public void ApplyRowRingRotation(float angleDeg)
     {
+        // 万一「閉じる」キーがmainRingContainerに残っている場合は回転前に隔離する
+        ReparentCloseKeyToCenterControls();
+
         if (mainRingContainer != null)
             mainRingContainer.localRotation = Quaternion.Euler(0f, 0f, angleDeg);
+
+        if (centerControlsContainer != null)
+            centerControlsContainer.localRotation = Quaternion.identity;
 
         Quaternion uprightRotation = Quaternion.Euler(0f, 0f, -angleDeg);
         for (int i = 0; i < rowTriggers.Count; i++)

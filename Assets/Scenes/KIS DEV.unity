@@ -2782,8 +2782,11 @@ MonoBehaviour:
   ringController: {fileID: 952821941}
   targetCanvas: {fileID: 2261146974717284116}
   sourceCamera: {fileID: 6196221010307863970}
+  placementMode: 0
+  inputFieldGap: 14
   summonOffset: {x: 80, y: -80}
   boundsMargin: 12
+  allowAutoScale: 0
   minAutoScale: 0.55
 --- !u!1 &302460599
 GameObject:
@@ -3137,7 +3140,7 @@ GameObject:
   - component: {fileID: 333550623}
   m_Layer: 5
   m_Name: TextInputApp
-  m_TagString: EditorOnly
+  m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
@@ -9333,7 +9336,7 @@ RectTransform:
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 895129115}
-  m_Father: {fileID: 1906368696}
+  m_Father: {fileID: 1930724732}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
@@ -9501,7 +9504,10 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   kisAdapter: {fileID: 2146017235}
   kisManager: {fileID: 2146017237}
-  inputHand: 1
+  inputHand: 0
+  rotationHand: 1
+  swapHandRoles: 0
+  useLiveCursorTransform: 1
   keyboardPresenter: {fileID: 294972642}
   textInputController: {fileID: 294972641}
   ringLayout: {fileID: 1008958167}
@@ -9576,13 +9582,24 @@ MonoBehaviour:
     bottomRight: "\u3092"
     bottomLeft: 
     topLeft: "\u3093"
+  summonInputCooldown: 0.5
+  openHandDebounceSeconds: 0.06
+  hitTestHysteresisMargin: 3
+  grabHoverGraceSeconds: 0.12
   subRingExpandDelay: 0.15
   deadZone: 0.05
   deadZoneHysteresis: 4
   angleHysteresisDeg: 10
-  subRingAtCenter: 1
+  enableRingRotation: 1
+  rotationAngleThreshold: 1.5
+  rotationMultiplier: 1.2
+  rotationDamping: 6
+  rotationCenterDeadRadius: 12
+  scrollSEKey: scroll
   clearAllHoldDuration: 0.8
   confirmSEKey: click
+  enableDiagnosticLogs: 0
+  showDebugGizmos: 0
 --- !u!1 &962679360
 GameObject:
   m_ObjectHideFlags: 0
@@ -10038,6 +10055,7 @@ RectTransform:
   - {fileID: 1906368696}
   - {fileID: 952821940}
   - {fileID: 366334962}
+  - {fileID: 1930724732}
   - {fileID: 1812569976}
   m_Father: {fileID: 333550623}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
@@ -10059,6 +10077,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   mainRingContainer: {fileID: 1906368696}
+  centerControlsContainer: {fileID: 1930724732}
   subRingContainer: {fileID: 1812569976}
   editKeysContainer: {fileID: 366334962}
   rowKeyPrefab: {fileID: 0}
@@ -10083,6 +10102,7 @@ MonoBehaviour:
   editColumns: 2
   colliderPadding: 0
   colliderDepth: 15
+  colliderCenterZ: 0
 --- !u!1 &1022131549
 GameObject:
   m_ObjectHideFlags: 0
@@ -15155,7 +15175,7 @@ RectTransform:
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
   m_AnchorMax: {x: 0.5, y: 0.5}
-  m_AnchoredPosition: {x: 0, y: 0}
+  m_AnchoredPosition: {x: 0, y: 192}
   m_SizeDelta: {x: 160, y: 30}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!114 &1585427781
@@ -15223,9 +15243,11 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   inputField: {fileID: 1585427779}
   textInputController: {fileID: 294972641}
-  kisAdapter: {fileID: 0}
+  kisAdapter: {fileID: 2146017235}
+  handSelectionMode: 0
   summonHand: 1
   keyboardPresenter: {fileID: 294972642}
+  enableDiagnosticLogs: 0
 --- !u!65 &1585427785
 BoxCollider:
   m_ObjectHideFlags: 0
@@ -15245,7 +15267,7 @@ BoxCollider:
   m_ProvidesContacts: 0
   m_Enabled: 1
   serializedVersion: 3
-  m_Size: {x: 160, y: 30, z: 15}
+  m_Size: {x: 160, y: 30, z: 50}
   m_Center: {x: 0, y: 0, z: 0}
 --- !u!1 &1596222250
 GameObject:
@@ -17169,7 +17191,6 @@ RectTransform:
   - {fileID: 231937043}
   - {fileID: 1241427801}
   - {fileID: 1043321012}
-  - {fileID: 924068630}
   m_Father: {fileID: 1008958166}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
   m_AnchorMin: {x: 0.5, y: 0.5}
@@ -17389,6 +17410,42 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1930724731
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1930724732}
+  m_Layer: 5
+  m_Name: CenterControls
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!224 &1930724732
+RectTransform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1930724731}
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children:
+  - {fileID: 924068630}
+  m_Father: {fileID: 1008958166}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+  m_AnchorMin: {x: 0.5, y: 0.5}
+  m_AnchorMax: {x: 0.5, y: 0.5}
+  m_AnchoredPosition: {x: 0, y: 0}
+  m_SizeDelta: {x: 100, y: 100}
+  m_Pivot: {x: 0.5, y: 0.5}
 --- !u!1 &1932083714
 GameObject:
   m_ObjectHideFlags: 0

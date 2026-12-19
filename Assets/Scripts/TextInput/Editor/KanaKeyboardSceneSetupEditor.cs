@@ -185,10 +185,19 @@ public static class KanaKeyboardSceneSetupEditor
             }
         }
 
-        // 5. 既存のKanaRingLayout寸法を保持したままCenterControls分離を適用
+        // 5. 既存のKanaRingLayout寸法を保持したままCenterControls分離を適用し、旧試作ARowKeyを安全に非表示化
         if (layout != null)
         {
             layout.EnsureBuilt(controller, controller.GetRowEntries());
+            if (layout.MainRingContainer != null)
+            {
+                Transform legacyARow = layout.MainRingContainer.Find("ARowKey");
+                if (legacyARow != null && legacyARow.gameObject.activeSelf)
+                {
+                    Undo.RecordObject(legacyARow.gameObject, "Deactivate Legacy ARowKey");
+                    legacyARow.gameObject.SetActive(false);
+                }
+            }
             EditorUtility.SetDirty(layout);
         }
 

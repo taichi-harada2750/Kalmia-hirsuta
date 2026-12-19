@@ -187,6 +187,51 @@ public static class KanaTextInputSelfTests
         rot.BeginDrag(new Vector2(5f, 0f));
         Assert(!rot.UpdateDrag(new Vector2(-5f, 1f), Vector2.zero, 0.016f, 1.5f, 1.2f, 12f), "Rotation ignores near-center angle jump");
 
+        // 10. Phase 2.8: サブリングクランプ修正と全10行の中央あ段復帰
+        // 修正前バグ再現: 入力欄が中央(y=-15..15)にあっても上側の行キー(y=90)を下へ押し下げない
+        Vector2 clampedAboveInput = KanaRingLayoutMath.ClampSubRingCenter(
+            new Vector2(0f, 90f), effective, true, midField, 89f, 6f);
+        Assert(clampedAboveInput.y > 0f, "Row above inputField is not pushed below inputField");
+
+        // 入力欄が上部にある場合、中央キー(0,0)はクランプされず原点一致
+        Vector2 clampedCenter = KanaRingLayoutMath.ClampSubRingCenter(
+            Vector2.zero, effective, true, topField, 89f, 6f);
+        Assert((clampedCenter - Vector2.zero).magnitude < 0.01f, "Center key sub-ring origin stays exact");
+
+        // 全10行で「他母音 -> 中央復帰」であ段が確定できること
+        bool allTenRowsReturnCenter = true;
+        for (int i = 0; i < rows.Length; i++)
+        {
+            KanaFlickDirection d1 = KanaFlickDirectionResolver.Resolve(new Vector2(50f, 50f), KanaFlickDirection.Center, 22f, 4f, 10f);
+            KanaFlickDirection d2 = KanaFlickDirectionResolver.Resolve(new Vector2(5f, 5f), d1, 22f, 4f, 10f);
+            if (d2 != KanaFlickDirection.Center || !rows[i].TryGetCharacter(d2, out string ch) || string.IsNullOrEmpty(ch))
+                allTenRowsReturnCenter = false;
+        }
+        Assert(allTenRowsReturnCenter, "All 10 rows return to valid A-dan on center return");
+
+        // 11. Phase 2.8: 操作ID・一回限り確定・チャタリング防止・3回連続同一文字入力
+        KanaInputOperationGate gate = default;
+        gate.Reset();
+        gate.UpdateHandState(1.00f, true, false, 0.06f);
+        Assert(!gate.TryBeginOperation(true, out _), "Gate rejects grab before open-hand debounce");
+        gate.UpdateHandState(1.07f, true, false, 0.06f);
+        Assert(gate.TryBeginOperation(true, out long op1) && op1 == 1, "Gate issues Op#1 after stable open hand");
+        Assert(!gate.TryBeginOperation(true, out _), "Gate rejects duplicate grab during active op");
+        Assert(!gate.TryConsumeForCommit(op1, false), "Gate rejects untracked release");
+        Assert(gate.TryConsumeForCommit(op1, true), "Gate consumes Op#1 once");
+        Assert(!gate.TryConsumeForCommit(op1, true), "Gate blocks duplicate release for Op#1");
+        // 30msチャタリングは拒否
+        gate.UpdateHandState(1.10f, true, false, 0.06f);
+        gate.UpdateHandState(1.13f, true, true, 0.06f);
+        Assert(!gate.TryBeginOperation(true, out _), "Gate blocks 30ms chatter re-grab");
+        // 安定したOpenHand後はOp#2, Op#3を連続発行可能
+        gate.UpdateHandState(1.20f, true, false, 0.06f);
+        gate.UpdateHandState(1.27f, true, false, 0.06f);
+        Assert(gate.TryBeginOperation(true, out long op2) && op2 == 2 && gate.TryConsumeForCommit(op2, true), "Op#2 succeeds");
+        gate.UpdateHandState(1.40f, true, false, 0.06f);
+        gate.UpdateHandState(1.47f, true, false, 0.06f);
+        Assert(gate.TryBeginOperation(true, out long op3) && op3 == 3 && gate.TryConsumeForCommit(op3, true), "Op#3 succeeds");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");
