@@ -207,4 +207,76 @@ public static class KanaKeyboardSceneSetupEditor
 
         Debug.Log("[KanaKeyboardSceneSetupEditor] Phase 2.7 への移行を完了しました（既存ColliderのZ設定・文字盤寸法は保持済み）。");
     }
+
+    [MenuItem("Tools/Kalmia/TextInput/Setup Evaluation Mode In Current Scene")]
+    public static void SetupEvaluationModeInCurrentScene()
+    {
+        KanaKeyboardPresenter presenter = Object.FindObjectOfType<KanaKeyboardPresenter>(true);
+        KanaRingController controller = Object.FindObjectOfType<KanaRingController>(true);
+        KanaRingLayout layout = Object.FindObjectOfType<KanaRingLayout>(true);
+        TextInputController textInput = Object.FindObjectOfType<TextInputController>(true);
+
+        if (presenter == null || controller == null)
+        {
+            EditorUtility.DisplayDialog(
+                "Evaluation Mode Setup",
+                "現在のシーンに KanaKeyboardPresenter または KanaRingController が見つかりませんでした。\nKIS DEV シーンを開いた状態で実行してください。",
+                "OK");
+            return;
+        }
+
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Setup TextInput Evaluation Mode");
+
+        KanaTextInputEvaluationController evalController = Object.FindObjectOfType<KanaTextInputEvaluationController>(true);
+        GameObject hostObj;
+        if (evalController != null)
+        {
+            hostObj = evalController.gameObject;
+        }
+        else
+        {
+            hostObj = new GameObject("TextInputEvaluationRoot");
+            Undo.RegisterCreatedObjectUndo(hostObj, "Create TextInputEvaluationRoot");
+            if (presenter.transform.parent != null)
+                hostObj.transform.SetParent(presenter.transform.parent, false);
+            evalController = Undo.AddComponent<KanaTextInputEvaluationController>(hostObj);
+        }
+
+        KanaRingInputMethodAdapter adapter = hostObj.GetComponent<KanaRingInputMethodAdapter>();
+        if (adapter == null)
+            adapter = Undo.AddComponent<KanaRingInputMethodAdapter>(hostObj);
+
+        SerializedObject adapterSo = new SerializedObject(adapter);
+        adapterSo.FindProperty("ringController").objectReferenceValue = controller;
+        adapterSo.FindProperty("ringLayout").objectReferenceValue = layout;
+        adapterSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        adapterSo.FindProperty("textInputController").objectReferenceValue = textInput;
+        adapterSo.ApplyModifiedProperties();
+
+        SerializedObject evalSo = new SerializedObject(evalController);
+        evalSo.FindProperty("inputMethodAdapterComponent").objectReferenceValue = adapter;
+        evalSo.ApplyModifiedProperties();
+
+        KanaTextInputEvaluationView view = hostObj.GetComponent<KanaTextInputEvaluationView>();
+        if (view == null)
+            view = Undo.AddComponent<KanaTextInputEvaluationView>(hostObj);
+
+        Canvas targetCanvas = presenter.KeyboardRect != null
+            ? presenter.KeyboardRect.GetComponentInParent<Canvas>()
+            : Object.FindObjectOfType<Canvas>(true);
+
+        SerializedObject viewSo = new SerializedObject(view);
+        viewSo.FindProperty("controller").objectReferenceValue = evalController;
+        viewSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        viewSo.FindProperty("targetCanvas").objectReferenceValue = targetCanvas;
+        viewSo.ApplyModifiedProperties();
+
+        EditorUtility.SetDirty(hostObj);
+        Undo.CollapseUndoOperations(undoGroup);
+        Selection.activeGameObject = hostObj;
+
+        Debug.Log("[KanaKeyboardSceneSetupEditor] 文字入力評価モード（TextInputEvaluationRoot）をセットアップしました。既定は通常入力モード（startInEvaluationMode=false）です。");
+    }
 }

@@ -96,6 +96,22 @@ public class KanaRingLayout : MonoBehaviour
     public KanaEditPanelSide EditPanelSide => editPanelSide;
     public Vector2 EditPanelOffset => editPanelOffset;
     public Vector2 EditKeySize => editKeySize;
+    public float SectorVisualGapDeg => sectorVisualGapDeg;
+    public bool OverrideSectorRadii => overrideSectorRadii;
+
+    /// <summary>
+    /// 実行時にキー形状（Circle / Sector）を切り替え、生成済みキーへ即時反映します（Phase 2.12）。
+    /// 既存のキー生成・破棄を行わず、配置・描画・HitTestを整合させます。
+    /// </summary>
+    public bool SetKeyShape(KanaKeyShape newShape, KanaRingController controller = null)
+    {
+        if (keyShape == newShape)
+            return false;
+
+        keyShape = newShape;
+        ApplyLayoutOnly(controller);
+        return true;
+    }
 
     /// <summary>
     /// メインリングのSector描画・HitTestで共通利用する内外半径を返します（Phase 2.11）。

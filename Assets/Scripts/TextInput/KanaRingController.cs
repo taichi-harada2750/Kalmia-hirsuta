@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using KIS.Core;
@@ -158,6 +159,18 @@ public class KanaRingController : MonoBehaviour
     private string selectedCharacter;
     private KanaEditAction? activeAction;
     private bool subscribed;
+    private string lastObservedCandidateId;
+
+    /// <summary>
+    /// 評価基盤向けの観測イベント（未購読時は一切発火・確保しません）。
+    /// 入力の成否には影響を与えません。
+    /// </summary>
+    public event Action<KanaInputMethodObservation> OnObservationEvent;
+
+    /// <summary>
+    /// 評価基盤向けのトラッキング・移動距離計測サンプル（未購読時は発火しません）。
+    /// </summary>
+    public event Action<KanaHandTrackingSample> OnHandSampleObserved;
 
     public KanaInputState State => state;
     public KanaFlickDirection SelectedDirection => selectedDirection;
@@ -166,12 +179,49 @@ public class KanaRingController : MonoBehaviour
     public KISHand EffectiveRotationHand => effectiveRotationHand;
     public KISHand EffectiveEditHand => effectiveEditHand;
     public KanaEditHandRole EditHandRole => appliedEditHandRole;
+    public bool SwapHandRoles => swapHandRoles;
+    public bool EnableRingRotation => enableRingRotation;
+    public bool UseLiveCursorTransform => useLiveCursorTransform;
+    public float HitTestHysteresisMargin => hitTestHysteresisMargin;
+    public float SubRingExpandDelay => subRingExpandDelay;
+    public float SubRingContinuousMoveThreshold => subRingContinuousMoveThreshold;
+    public float OpenHandDebounceSeconds => openHandDebounceSeconds;
+    public float SummonInputCooldown => summonInputCooldown;
+    public KanaRingLayout RingLayout => ringLayout;
+    public KanaKeyboardPresenter KeyboardPresenter => keyboardPresenter;
+    public TextInputController TextInput => textInputController;
     public KISHand? ActiveOperationOwnerHand => activeOperationOwnerHand;
     public KanaHitTarget CurrentHoverTarget => inputHoverTarget;
     public KanaHitTarget CurrentEditHoverTarget => editHoverTarget;
     public KanaSubRingHitResult CurrentSubRingHit => currentSubRingHit;
     public float SubRingCandidateHysteresis => subRingCandidateHysteresis;
     public float SubRingCancelOuterMargin => subRingCancelOuterMargin;
+
+    /// <summary>
+    /// 試行開始前・試行間のモード切替が安全に行える待機状態かを返します。
+    /// </summary>
+    public bool IsIdleForModeSwitch()
+    {
+        return CanChangeHandRolesNow();
+    }
+
+    /// <summary>
+    /// 評価試行の開始・終了時に一時的な選択状態やサブリングを安全に待機状態へ戻します。
+    /// </summary>
+    public void ResetTransientStateForEvaluation()
+    {
+        if (!IsKeyboardVisible())
+        {
+            ResetToHiddenState();
+            return;
+        }
+
+        rotationLogic.StopImmediately();
+        inputOperationGate.CancelOperation();
+        rotationOperationGate.CancelOperation();
+        ClearAllHoverTargets();
+        TransitionToReady();
+    }
 
     public KanaRowEntry[] GetRowEntries()
     {
@@ -425,6 +475,7 @@ public class KanaRingController : MonoBehaviour
             {
                 if (!rotationOperationGate.TryBeginOperation(data.isTracked, ref globalNextOperationId, out long opId))
                 {
+                    EmitSelectionRejected(KanaEvaluationHandRole.AuxHand, 0, editTarget.Action.ToString(), "aux_gate_rejected");
                     LogDiag($"Aux Grab rejected by rotationOperationGate (stableOpenHand={rotationOperationGate.HasStableOpenHand})");
                     return;
                 }
@@ -495,6 +546,7 @@ public class KanaRingController : MonoBehaviour
             ClearInputHoverTarget();
             RefreshRowKeyVisuals();
             RefreshActionKeyVisuals();
+            EmitSelectionRejected(KanaEvaluationHandRole.InputHand, 0, string.Empty, "halted_ring_inertia");
             LogDiag("Input Grab halted ring inertia; requiring open hand before next input");
             return;
         }
@@ -522,6 +574,7 @@ public class KanaRingController : MonoBehaviour
         {
             if (!inputOperationGate.TryBeginOperation(data.isTracked, ref globalNextOperationId, out long opId))
             {
+                EmitSelectionRejected(KanaEvaluationHandRole.InputHand, 0, target.Row.ToString(), "row_gate_rejected");
                 LogDiag($"Input Grab rejected by inputOperationGate (stableOpenHand={inputOperationGate.HasStableOpenHand})");
                 return;
             }
@@ -542,6 +595,7 @@ public class KanaRingController : MonoBehaviour
             SetActionKeysInteractable(false);
             RefreshRowKeyVisuals();
             RefreshActionKeyVisuals();
+            EmitRowSelected(target.Row, opId);
             LogDiag($"Op#{opId} RowGrabbed: row={target.Row}, owner={effectiveInputHand}, dist={target.DistanceToCenter:F1}");
             return;
         }
@@ -550,6 +604,7 @@ public class KanaRingController : MonoBehaviour
         {
             if (!inputOperationGate.TryBeginOperation(data.isTracked, ref globalNextOperationId, out long opId))
             {
+                EmitSelectionRejected(KanaEvaluationHandRole.InputHand, 0, target.Action.ToString(), "action_gate_rejected");
                 LogDiag($"Action Grab rejected by inputOperationGate (stableOpenHand={inputOperationGate.HasStableOpenHand})");
                 return;
             }
@@ -599,6 +654,7 @@ public class KanaRingController : MonoBehaviour
             selectedDirection = hit.Direction;
             selectedCharacter = hit.Character;
             state = KanaInputState.SubRingCandidateGrabbed;
+            NotifyCandidateChangedIfNeeded(hit.Direction, hit.Character, opId, "subring_direct_grab");
             RefreshCandidateSelectionFeedback();
             LogDiag($"Op#{opId} SubRingCandidateGrabbed: dir={hit.Direction}, char='{hit.Character}', owner={effectiveInputHand}");
             return;
@@ -617,6 +673,7 @@ public class KanaRingController : MonoBehaviour
         }
 
         inputOperationGate.CancelOperation();
+        EmitSelectionRejected(KanaEvaluationHandRole.InputHand, opId, selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty, "subring_grab_gap_or_unassigned");
         LogDiag($"Op#{opId} SubRingWaiting Grab ignored (gap/unassigned/protected area at subLocal={subLocal})");
     }
 
@@ -643,6 +700,7 @@ public class KanaRingController : MonoBehaviour
                 ClearEditHoverTarget();
                 if (activeOperationOwnerHand.HasValue && activeOperationOwnerHand.Value == effectiveRotationHand)
                 {
+                    EmitSelectionCancelled(KanaEvaluationHandRole.AuxHand, activeOperationId, activeAction.HasValue ? activeAction.Value.ToString() : string.Empty, "aux_release_untracked");
                     LogDiag($"Op#{activeOperationId} Aux/Rot Release cancelled: untracked (state={state})");
                     rotationLogic.StopImmediately();
                     TransitionToReady();
@@ -662,6 +720,7 @@ public class KanaRingController : MonoBehaviour
                 ClearInputHoverTarget();
                 if (activeOperationOwnerHand.HasValue && activeOperationOwnerHand.Value == effectiveInputHand)
                 {
+                    EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, activeOperationId, selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty, "input_release_untracked");
                     LogDiag($"Op#{activeOperationId} Input Release cancelled: untracked (state={state})");
                     CancelInputOperation();
                 }
@@ -692,13 +751,15 @@ public class KanaRingController : MonoBehaviour
             case KanaInputState.RowGrabbed:
                 {
                     string centerChar = activeRowEntry.GetCharacter(KanaFlickDirection.Center);
+                    string rowTargetId = selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty;
                     if (TryConsumeOwnerGate(data.hand, opId, data.isTracked))
                     {
                         TransitionToReady();
-                        CommitCharacter(centerChar, opId, "quick_tap");
+                        CommitCharacter(centerChar, opId, "quick_tap", rowTargetId);
                     }
                     else
                     {
+                        EmitSelectionRejected(KanaEvaluationHandRole.InputHand, opId, rowTargetId, "row_commit_gate_failed");
                         TransitionToReady();
                     }
                 }
@@ -712,44 +773,54 @@ public class KanaRingController : MonoBehaviour
                 {
                     string lockedChar = selectedCharacter;
                     KanaFlickDirection lockedDir = selectedDirection;
+                    string candTargetId = FormatCandidateTargetId(selectedRow, lockedDir);
                     if (TryConsumeOwnerGate(data.hand, opId, data.isTracked))
                     {
                         TransitionToReady();
-                        CommitCharacter(lockedChar, opId, $"direct_{lockedDir}");
+                        CommitCharacter(lockedChar, opId, $"direct_{lockedDir}", candTargetId);
                     }
                     else
                     {
+                        EmitSelectionRejected(KanaEvaluationHandRole.InputHand, opId, candTargetId, "direct_commit_gate_failed");
                         TransitionToReady();
                     }
                 }
                 break;
 
             case KanaInputState.SubRingCancelGrabbed:
-                if (TryConsumeOwnerGate(data.hand, opId, data.isTracked))
                 {
-                    LogDiag($"Op#{opId} SubRing cancelled via outside Grab->Release (owner={data.hand})");
+                    string cancelTargetId = selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty;
+                    if (TryConsumeOwnerGate(data.hand, opId, data.isTracked))
+                    {
+                        EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, opId, cancelTargetId, "outside_grab_release");
+                        LogDiag($"Op#{opId} SubRing cancelled via outside Grab->Release (owner={data.hand})");
+                    }
+                    TransitionToReady();
                 }
-                TransitionToReady();
                 break;
 
             case KanaInputState.ActionGrabbed:
                 {
                     KanaEditAction? actionToRun = activeAction;
+                    KanaEvaluationHandRole actionRole = ResolveHandRole(data.hand);
                     if (actionToRun.HasValue && actionToRun.Value != KanaEditAction.ClearAll)
                     {
                         if (TryConsumeOwnerGate(data.hand, opId, data.isTracked))
                         {
                             TransitionToReady();
                             LogDiag($"Op#{opId} Execute edit action: {actionToRun.Value} (owner={data.hand})");
-                            ExecuteEditAction(actionToRun.Value);
+                            ExecuteEditAction(actionToRun.Value, actionRole, opId);
                         }
                         else
                         {
+                            EmitSelectionRejected(actionRole, opId, actionToRun.Value.ToString(), "action_commit_gate_failed");
                             TransitionToReady();
                         }
                     }
                     else
                     {
+                        if (actionToRun.HasValue && actionToRun.Value == KanaEditAction.ClearAll)
+                            EmitSelectionRejected(actionRole, opId, KanaEditAction.ClearAll.ToString(), "clear_all_hold_aborted");
                         CancelOwnerGate(data.hand);
                         if (state != KanaInputState.Hidden && state != KanaInputState.Closing)
                             TransitionToReady();
@@ -773,13 +844,15 @@ public class KanaRingController : MonoBehaviour
         {
             string commitChar = currentSubRingHit.Character;
             KanaFlickDirection commitDir = currentSubRingHit.Direction;
+            string candTargetId = FormatCandidateTargetId(selectedRow, commitDir);
             if (TryConsumeOwnerGate(ownerHand, opId, isTracked))
             {
                 TransitionToReady();
-                CommitCharacter(commitChar, opId, $"continuous_{commitDir}");
+                CommitCharacter(commitChar, opId, $"continuous_{commitDir}", candTargetId);
             }
             else
             {
+                EmitSelectionRejected(KanaEvaluationHandRole.InputHand, opId, candTargetId, "continuous_commit_gate_failed");
                 TransitionToReady();
             }
             return;
@@ -787,7 +860,9 @@ public class KanaRingController : MonoBehaviour
 
         if (currentSubRingHit.IsCancelOutside)
         {
+            string cancelTargetId = selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty;
             CancelOwnerGate(ownerHand);
+            EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, opId, cancelTargetId, "continuous_outside");
             LogDiag($"Op#{opId} Continuous flick cancelled in outside area");
             TransitionToReady();
             return;
@@ -808,11 +883,13 @@ public class KanaRingController : MonoBehaviour
         {
             if (!handState.isTracked)
             {
+                EmitHandSample(KanaEvaluationHandRole.AuxHand, false, Vector2.zero);
                 rotationHandGuard.RequireOpenHandAfterTrackingLoss();
                 rotationOperationGate.CancelOperation();
                 ClearEditHoverTarget();
                 if (activeOperationOwnerHand.HasValue && activeOperationOwnerHand.Value == effectiveRotationHand)
                 {
+                    EmitSelectionCancelled(KanaEvaluationHandRole.AuxHand, activeOperationId, activeAction.HasValue ? activeAction.Value.ToString() : string.Empty, "aux_tracking_lost");
                     rotationLogic.StopImmediately();
                     LogDiag($"Op#{activeOperationId} Aux/Rot hand tracking lost during state={state}; cancelling");
                     TransitionToReady();
@@ -830,6 +907,7 @@ public class KanaRingController : MonoBehaviour
             Vector3 rotCursorWorld = ResolvePointerWorldPosition(effectiveRotationHand, handState.position);
             Vector2 rotLocal = ConvertHandWorldToKeyboardLocal(rotCursorWorld);
             lastTrackedRotationHandLocal = rotLocal;
+            EmitHandSample(KanaEvaluationHandRole.AuxHand, true, rotLocal);
 
             if (state == KanaInputState.RingRotating && handState.isGrabbing &&
                 activeOperationOwnerHand.HasValue && activeOperationOwnerHand.Value == effectiveRotationHand)
@@ -866,12 +944,14 @@ public class KanaRingController : MonoBehaviour
 
         if (!handState.isTracked)
         {
+            EmitHandSample(KanaEvaluationHandRole.InputHand, false, Vector2.zero);
             inputHandGuard.RequireOpenHandAfterTrackingLoss();
             inputOperationGate.CancelOperation();
             ClearInputHoverTarget();
             if ((activeOperationOwnerHand.HasValue && activeOperationOwnerHand.Value == effectiveInputHand) ||
                 IsSubRingOpenState())
             {
+                EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, activeOperationId, selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty, "input_tracking_lost");
                 LogDiag($"Op#{activeOperationId} Input hand tracking lost during state={state}; cancelling");
                 CancelInputOperation();
             }
@@ -889,6 +969,7 @@ public class KanaRingController : MonoBehaviour
         Vector3 inputCursorWorld = ResolvePointerWorldPosition(effectiveInputHand, handState.position);
         Vector2 inputLocal = ConvertHandWorldToKeyboardLocal(inputCursorWorld);
         lastTrackedInputHandLocal = inputLocal;
+        EmitHandSample(KanaEvaluationHandRole.InputHand, true, inputLocal);
 
         if (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease)
         {
@@ -1050,6 +1131,7 @@ public class KanaRingController : MonoBehaviour
         subRingExpandHandLocalPosition = Vector2.zero;
         hasIntentionalFlickMove = false;
         grabStartTime = 0f;
+        lastObservedCandidateId = null;
         ClearCandidateSelectionFeedback();
     }
 
@@ -1401,6 +1483,8 @@ public class KanaRingController : MonoBehaviour
         currentSubRingHit = !string.IsNullOrEmpty(centerCh)
             ? KanaSubRingHitResult.ForCandidate(KanaFlickDirection.Center, centerCh, 0f)
             : KanaSubRingHitResult.None;
+        if (currentSubRingHit.IsCandidate)
+            NotifyCandidateChangedIfNeeded(KanaFlickDirection.Center, centerCh, activeOperationId, "subring_expanded");
         RefreshCandidateSelectionFeedback();
 
         LogDiag($"Op#{activeOperationId} SubRing expanded: row={selectedRow.Value}, origin={flickOriginLocalPosition}");
@@ -1466,6 +1550,7 @@ public class KanaRingController : MonoBehaviour
         {
             selectedDirection = hit.Direction;
             selectedCharacter = hit.Character;
+            NotifyCandidateChangedIfNeeded(hit.Direction, hit.Character, activeOperationId, "continuous_flick");
         }
         else
         {
@@ -1492,6 +1577,7 @@ public class KanaRingController : MonoBehaviour
             selectedCharacter = hit.Character;
             lastStableSubRingCandidate = hit;
             lastStableSubRingCandidateTime = Time.time;
+            NotifyCandidateChangedIfNeeded(hit.Direction, hit.Character, activeOperationId, "subring_waiting_hover");
         }
         else
         {
@@ -1519,6 +1605,7 @@ public class KanaRingController : MonoBehaviour
 
         if (current.Kind != KanaHitTargetKind.Action || current.Action != KanaEditAction.ClearAll)
         {
+            EmitSelectionRejected(ResolveHandRole(owner), activeOperationId, KanaEditAction.ClearAll.ToString(), "clear_all_hold_left_key");
             CancelOwnerGate(owner);
             TransitionToReady();
             return;
@@ -1541,13 +1628,15 @@ public class KanaRingController : MonoBehaviour
 
                 CancelInputOperation();
                 LogDiag($"Op#{opId} ClearAll executed after hold (owner={owner})");
-                ExecuteEditAction(KanaEditAction.ClearAll);
+                ExecuteEditAction(KanaEditAction.ClearAll, ResolveHandRole(owner), opId);
             }
         }
     }
 
-    private void ExecuteEditAction(KanaEditAction action)
+    private void ExecuteEditAction(KanaEditAction action, KanaEvaluationHandRole handRole = KanaEvaluationHandRole.Unknown, long opId = 0)
     {
+        string beforeText = GetCurrentInputText();
+
         switch (action)
         {
             case KanaEditAction.Close:
@@ -1559,46 +1648,54 @@ public class KanaRingController : MonoBehaviour
             case KanaEditAction.Backspace:
                 textInputController?.Backspace();
                 PlaySE(confirmSEKey);
+                EmitTextEditedAfterAction(KanaTextEditKind.Backspace, action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.Dakuten:
                 textInputController?.ToggleDakuten();
                 PlaySE(confirmSEKey);
+                EmitTextEditedAfterAction(KanaTextEditKind.Dakuten, action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.SmallKana:
                 textInputController?.ToggleSmallKana();
                 PlaySE(confirmSEKey);
+                EmitTextEditedAfterAction(KanaTextEditKind.SmallKana, action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.Space:
                 textInputController?.InsertSpace();
                 PlaySE(confirmSEKey);
+                EmitAuxiliaryCharacterCommitted(" ", action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.NewLine:
                 textInputController?.InsertNewLine();
                 PlaySE(confirmSEKey);
+                EmitAuxiliaryCharacterCommitted("\n", action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.Touten:
                 textInputController?.InsertText("、");
                 PlaySE(confirmSEKey);
+                EmitAuxiliaryCharacterCommitted("、", action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.Kuten:
                 textInputController?.InsertText("。");
                 PlaySE(confirmSEKey);
+                EmitAuxiliaryCharacterCommitted("。", action, beforeText, handRole, opId);
                 break;
 
             case KanaEditAction.ClearAll:
                 textInputController?.ClearText();
                 PlaySE(confirmSEKey);
+                EmitTextEditedAfterAction(KanaTextEditKind.ClearAll, action, beforeText, handRole, opId);
                 break;
         }
     }
 
-    private void CommitCharacter(string character, long opId, string reason)
+    private void CommitCharacter(string character, long opId, string reason, string targetId = null)
     {
         if (string.IsNullOrEmpty(character))
         {
@@ -1606,18 +1703,245 @@ public class KanaRingController : MonoBehaviour
             return;
         }
 
-        int beforeLen = textInputController != null && textInputController.InputField != null && textInputController.InputField.text != null
-            ? textInputController.InputField.text.Length
-            : -1;
+        string beforeText = GetCurrentInputText();
+        int beforeLen = beforeText != null ? beforeText.Length : -1;
 
         textInputController?.InsertText(character);
 
-        int afterLen = textInputController != null && textInputController.InputField != null && textInputController.InputField.text != null
-            ? textInputController.InputField.text.Length
-            : -1;
+        string afterText = GetCurrentInputText();
+        int afterLen = afterText != null ? afterText.Length : -1;
+
+        if (OnObservationEvent != null)
+        {
+            bool changed = !string.Equals(beforeText, afterText, StringComparison.Ordinal);
+            OnObservationEvent.Invoke(new KanaInputMethodObservation
+            {
+                EventType = KanaInputEventType.CharacterCommitted,
+                MethodId = GetCurrentMethodId(),
+                TargetId = targetId ?? string.Empty,
+                Character = character,
+                EditKind = KanaTextEditKind.Insert,
+                BeforeText = beforeText,
+                AfterText = afterText,
+                RemovedCharCount = 0,
+                TextChanged = changed,
+                HandRole = KanaEvaluationHandRole.InputHand,
+                OperationId = opId,
+                Reason = reason ?? string.Empty,
+                Detail = string.Empty
+            });
+        }
 
         LogDiag($"Op#{opId} Committed (reason={reason}, owner={effectiveInputHand}, len={beforeLen}->{afterLen})");
         PlaySE(confirmSEKey);
+    }
+
+    private string GetCurrentMethodId()
+    {
+        if (ringLayout != null && ringLayout.KeyShape == KanaKeyShape.Sector)
+            return "sector";
+        return "circle";
+    }
+
+    private string GetCurrentInputText()
+    {
+        if (textInputController != null && textInputController.InputField != null)
+            return textInputController.InputField.text ?? string.Empty;
+        return string.Empty;
+    }
+
+    private KanaEvaluationHandRole ResolveHandRole(KISHand hand)
+    {
+        if (hand == effectiveInputHand)
+            return KanaEvaluationHandRole.InputHand;
+        if (effectiveRotationHand != effectiveInputHand && hand == effectiveRotationHand)
+            return KanaEvaluationHandRole.AuxHand;
+        return KanaEvaluationHandRole.Other;
+    }
+
+    private static string FormatCandidateTargetId(KanaRow? row, KanaFlickDirection dir)
+    {
+        string rowPart = row.HasValue ? row.Value.ToString() : "Unknown";
+        return $"{rowPart}:{dir}";
+    }
+
+    private void EmitHandSample(KanaEvaluationHandRole role, bool isTracked, Vector2 localPosition)
+    {
+        if (OnHandSampleObserved == null)
+            return;
+
+        OnHandSampleObserved.Invoke(new KanaHandTrackingSample
+        {
+            HandRole = role,
+            IsTracked = isTracked,
+            LocalPosition = localPosition,
+            RealtimeSeconds = Time.realtimeSinceStartupAsDouble
+        });
+    }
+
+    private void EmitRowSelected(KanaRow row, long opId)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.RowSelected,
+            MethodId = GetCurrentMethodId(),
+            TargetId = row.ToString(),
+            Character = string.Empty,
+            EditKind = KanaTextEditKind.None,
+            BeforeText = string.Empty,
+            AfterText = string.Empty,
+            RemovedCharCount = 0,
+            TextChanged = false,
+            HandRole = KanaEvaluationHandRole.InputHand,
+            OperationId = opId,
+            Reason = "row_grabbed",
+            Detail = string.Empty
+        });
+    }
+
+    private void NotifyCandidateChangedIfNeeded(KanaFlickDirection dir, string character, long opId, string reason)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        string candidateId = $"{FormatCandidateTargetId(selectedRow, dir)}:{character ?? string.Empty}";
+        if (string.Equals(lastObservedCandidateId, candidateId, StringComparison.Ordinal))
+            return;
+
+        lastObservedCandidateId = candidateId;
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.CandidateChanged,
+            MethodId = GetCurrentMethodId(),
+            TargetId = FormatCandidateTargetId(selectedRow, dir),
+            Character = character ?? string.Empty,
+            EditKind = KanaTextEditKind.None,
+            BeforeText = string.Empty,
+            AfterText = string.Empty,
+            RemovedCharCount = 0,
+            TextChanged = false,
+            HandRole = KanaEvaluationHandRole.InputHand,
+            OperationId = opId,
+            Reason = reason ?? string.Empty,
+            Detail = string.Empty
+        });
+    }
+
+    private void EmitTextEditedAfterAction(
+        KanaTextEditKind editKind,
+        KanaEditAction action,
+        string beforeText,
+        KanaEvaluationHandRole handRole,
+        long opId)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        string afterText = GetCurrentInputText();
+        bool changed = !string.Equals(beforeText, afterText, StringComparison.Ordinal);
+        int removedCount = 0;
+        if (changed && (editKind == KanaTextEditKind.Backspace || editKind == KanaTextEditKind.Delete || editKind == KanaTextEditKind.ClearAll))
+        {
+            int beforeCount = KanaTextInputMetrics.CountTextElements(beforeText);
+            int afterCount = KanaTextInputMetrics.CountTextElements(afterText);
+            removedCount = Math.Max(0, beforeCount - afterCount);
+        }
+
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.TextEdited,
+            MethodId = GetCurrentMethodId(),
+            TargetId = action.ToString(),
+            Character = string.Empty,
+            EditKind = editKind,
+            BeforeText = beforeText,
+            AfterText = afterText,
+            RemovedCharCount = removedCount,
+            TextChanged = changed,
+            HandRole = handRole,
+            OperationId = opId,
+            Reason = action.ToString(),
+            Detail = string.Empty
+        });
+    }
+
+    private void EmitAuxiliaryCharacterCommitted(
+        string character,
+        KanaEditAction action,
+        string beforeText,
+        KanaEvaluationHandRole handRole,
+        long opId)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        string afterText = GetCurrentInputText();
+        bool changed = !string.Equals(beforeText, afterText, StringComparison.Ordinal);
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.CharacterCommitted,
+            MethodId = GetCurrentMethodId(),
+            TargetId = action.ToString(),
+            Character = character,
+            EditKind = KanaTextEditKind.Insert,
+            BeforeText = beforeText,
+            AfterText = afterText,
+            RemovedCharCount = 0,
+            TextChanged = changed,
+            HandRole = handRole,
+            OperationId = opId,
+            Reason = $"aux_{action}",
+            Detail = string.Empty
+        });
+    }
+
+    private void EmitSelectionCancelled(KanaEvaluationHandRole handRole, long opId, string targetId, string reason)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.SelectionCancelled,
+            MethodId = GetCurrentMethodId(),
+            TargetId = targetId ?? string.Empty,
+            Character = string.Empty,
+            EditKind = KanaTextEditKind.None,
+            BeforeText = string.Empty,
+            AfterText = string.Empty,
+            RemovedCharCount = 0,
+            TextChanged = false,
+            HandRole = handRole,
+            OperationId = opId,
+            Reason = reason ?? string.Empty,
+            Detail = string.Empty
+        });
+    }
+
+    private void EmitSelectionRejected(KanaEvaluationHandRole handRole, long opId, string targetId, string reason)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.SelectionRejected,
+            MethodId = GetCurrentMethodId(),
+            TargetId = targetId ?? string.Empty,
+            Character = string.Empty,
+            EditKind = KanaTextEditKind.None,
+            BeforeText = string.Empty,
+            AfterText = string.Empty,
+            RemovedCharCount = 0,
+            TextChanged = false,
+            HandRole = handRole,
+            OperationId = opId,
+            Reason = reason ?? string.Empty,
+            Detail = string.Empty
+        });
     }
 
     private void PlaySE(string key)

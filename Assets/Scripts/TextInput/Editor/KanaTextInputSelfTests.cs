@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
 using UnityEditor;
 using UnityEngine;
 
@@ -463,6 +466,9 @@ public static class KanaTextInputSelfTests
             KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(45f) * 74f, Vector2.zero, "や", 25f, 49f, 99f, subYaSectors, 18f, false, KanaFlickDirection.Center);
         Assert(subSecYaEmpty.Kind == KanaSubRingHitKind.None, "SubRing sector sparse unassigned quadrant returns None");
 
+        // 19. Phase 2.12: 評価指標・イベント計測・課題セット・エクスポータ検証
+        RunPhase212EvaluationTests(Assert);
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");
@@ -470,6 +476,231 @@ public static class KanaTextInputSelfTests
         else
         {
             Debug.LogError($"[KanaTextInputSelfTests] FAILED {failures.Count} / {passed + failures.Count}: {string.Join(", ", failures)}");
+        }
+    }
+
+    private static void RunPhase212EvaluationTests(Action<bool, string> Assert)
+    {
+        // 19-1. 仕様計算例: R=あいうえお, S=あいうえお, IF=1, EntryTime=12s, TaskTime=15s
+        KanaTrialMetrics specEx = KanaTextInputMetrics.ComputeTrialMetrics(
+            "あいうえお", "あいうえお", 15.0, 12.0, 1, 1, 12, 0, 0.0, 100.0, 20.0);
+        Assert(specEx.TaskCPM.HasValue && Math.Abs(specEx.TaskCPM.Value - 20.0) < 0.001, "Phase2.12 spec example TaskCPM=20");
+        Assert(specEx.EntryCPM.HasValue && Math.Abs(specEx.EntryCPM.Value - 20.0) < 0.001, "Phase2.12 spec example EntryCPM=20");
+        Assert(specEx.IF == 1 && specEx.INF == 0 && specEx.C == 5, "Phase2.12 spec example IF=1, INF=0, C=5");
+        Assert(specEx.CER.HasValue && Math.Abs(specEx.CER.Value - 0.0) < 0.001, "Phase2.12 spec example CER=0%");
+        Assert(specEx.TER.HasValue && Math.Abs(specEx.TER.Value - (100.0 / 6.0)) < 0.01, "Phase2.12 spec example TER~=16.67%");
+
+        // 19-2. 置換・挿入・削除・挿入超過(CER>100%)・NFC正規化
+        Assert(KanaTextInputMetrics.ComputeLevenshteinDistance("あいう", "あえう") == 1, "MSD substitution=1");
+        Assert(KanaTextInputMetrics.ComputeLevenshteinDistance("あいう", "あいうえ") == 1, "MSD insertion=1");
+        Assert(KanaTextInputMetrics.ComputeLevenshteinDistance("あいう", "あう") == 1, "MSD deletion=1");
+        KanaTrialMetrics excess = KanaTextInputMetrics.ComputeTrialMetrics("あい", "あいうえお", 10.0, 8.0, 0, 0, 10, 0, 0.0, 0.0, 0.0);
+        Assert(excess.CER.HasValue && excess.CER.Value > 100.0, "CER can exceed 100% on excess insertions");
+        string nfdGa = "か\u3099";
+        Assert(KanaTextInputMetrics.CountTextElements(nfdGa) == 1, "NFC count treats decomposed が as 1 char");
+        Assert(KanaTextInputMetrics.ComputeLevenshteinDistance("が", nfdGa) == 0, "NFC Levenshtein matches が and NFD か+゛");
+
+        // 19-3. エッジケース: 0秒・空目標・0文字出力・1文字出力（NaN/Infinity禁止、null返却）
+        KanaTrialMetrics zeroSec = KanaTextInputMetrics.ComputeTrialMetrics("あいう", "あいう", 0.0, 0.0, 0, 0, 6, 0, 0.0, 0.0, 0.0);
+        Assert(!zeroSec.TaskCPM.HasValue && !zeroSec.EntryCPM.HasValue, "0 sec yields null CPM without NaN/Infinity");
+        KanaTrialMetrics emptyTarget = KanaTextInputMetrics.ComputeTrialMetrics("", "あ", 5.0, null, 0, 0, 2, 0, 0.0, 0.0, 0.0);
+        Assert(!emptyTarget.CER.HasValue && !emptyTarget.EntryCPM.HasValue, "Empty target yields null CER; 1-char yields null EntryCPM");
+        KanaTrialMetrics zeroOut = KanaTextInputMetrics.ComputeTrialMetrics("あいう", "", 5.0, null, 0, 0, 0, 0, 0.0, 0.0, 0.0);
+        Assert(zeroOut.TaskCPM.HasValue && Math.Abs(zeroOut.TaskCPM.Value) < 0.001 && !zeroOut.EntryCPM.HasValue && !zeroOut.ActionsPerChar.HasValue,
+            "0-char output yields TaskCPM=0, null EntryCPM/ActionsPerChar");
+        Assert(zeroOut.CER.HasValue && Math.Abs(zeroOut.CER.Value - 100.0) < 0.001 && zeroOut.MSD == 3,
+            "0-char output records CER=100% and MSD=targetLen");
+
+        // 19-4. イベント計測: Circle/Sector同一合成イベント列で同一指標、空欄削除はIF非加算、濁点はIF非加算、候補移動重複排除
+        KanaTrialMetrics RunSynthetic(string methodId, out List<KanaEvaluationEventRecord> outEvents)
+        {
+            KanaTextInputEventRecorder rec = new KanaTextInputEventRecorder();
+            // 試行外イベントは記録されない（評価無効・非試行時のゼロログ保証）
+            rec.RecordObservation(new KanaInputMethodObservation
+            {
+                EventType = KanaInputEventType.CharacterCommitted,
+                MethodId = methodId,
+                Character = "あ",
+                TextChanged = true
+            }, 99.0);
+
+            rec.BeginTrial($"T_{methodId}", methodId, 100.0, 0.1);
+            // 空欄削除（TextChanged=false -> IF/EditCount非加算）
+            rec.RecordObservation(new KanaInputMethodObservation
+            {
+                EventType = KanaInputEventType.TextEdited,
+                MethodId = methodId,
+                EditKind = KanaTextEditKind.Backspace,
+                BeforeText = "",
+                AfterText = "",
+                RemovedCharCount = 0,
+                TextChanged = false,
+                HandRole = KanaEvaluationHandRole.AuxHand
+            }, 101.0);
+            // 行選択 + 候補移動（同一候補重複は1回のみ記録） + 確定
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.RowSelected, MethodId = methodId, TargetId = "A", HandRole = KanaEvaluationHandRole.InputHand }, 102.0);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.CandidateChanged, MethodId = methodId, TargetId = "A:Center", Character = "あ", HandRole = KanaEvaluationHandRole.InputHand }, 102.1);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.CandidateChanged, MethodId = methodId, TargetId = "A:Center", Character = "あ", HandRole = KanaEvaluationHandRole.InputHand }, 102.2);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.CharacterCommitted, MethodId = methodId, TargetId = "A:Center", Character = "あ", BeforeText = "", AfterText = "あ", TextChanged = true, HandRole = KanaEvaluationHandRole.InputHand }, 103.0);
+            // 誤入力「く」-> Backspace削除(IF+1) -> 「い」確定
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.RowSelected, MethodId = methodId, TargetId = "Ka", HandRole = KanaEvaluationHandRole.InputHand }, 104.0);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.CharacterCommitted, MethodId = methodId, TargetId = "Ka:BottomRight", Character = "く", BeforeText = "あ", AfterText = "あく", TextChanged = true, HandRole = KanaEvaluationHandRole.InputHand }, 105.0);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.TextEdited, MethodId = methodId, EditKind = KanaTextEditKind.Backspace, BeforeText = "あく", AfterText = "あ", RemovedCharCount = 1, TextChanged = true, HandRole = KanaEvaluationHandRole.AuxHand }, 106.0);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.RowSelected, MethodId = methodId, TargetId = "A", HandRole = KanaEvaluationHandRole.InputHand }, 107.0);
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.CharacterCommitted, MethodId = methodId, TargetId = "A:TopRight", Character = "い", BeforeText = "あ", AfterText = "あい", TextChanged = true, HandRole = KanaEvaluationHandRole.InputHand }, 109.0);
+            // 濁点変換は訂正(IF)に加算しない
+            rec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.TextEdited, MethodId = methodId, EditKind = KanaTextEditKind.Dakuten, BeforeText = "あい", AfterText = "あい", RemovedCharCount = 0, TextChanged = false, HandRole = KanaEvaluationHandRole.AuxHand }, 109.5);
+
+            return rec.FinishTrial(KanaTrialOutcome.Completed, "あい", "あい", 112.0, "user_completed", out outEvents);
+        }
+
+        KanaTrialMetrics circleM = RunSynthetic("circle", out List<KanaEvaluationEventRecord> circleEvents);
+        KanaTrialMetrics sectorM = RunSynthetic("sector", out List<KanaEvaluationEventRecord> sectorEvents);
+        Assert(circleM.IF == 1 && circleM.EditCount == 1 && circleM.MSD == 0, "Empty backspace and no-op dakuten excluded from IF/EditCount");
+        Assert(circleM.TaskCPM.HasValue && sectorM.TaskCPM.HasValue && Math.Abs(circleM.TaskCPM.Value - sectorM.TaskCPM.Value) < 0.0001 &&
+               circleM.TER.HasValue && sectorM.TER.HasValue && Math.Abs(circleM.TER.Value - sectorM.TER.Value) < 0.0001 &&
+               circleM.IntentionalActionCount == sectorM.IntentionalActionCount,
+            "Circle and Sector compute identical metrics for identical synthetic event stream");
+
+        int candChangedCount = 0;
+        for (int i = 0; i < circleEvents.Count; i++)
+            if (circleEvents[i].event_type == KanaInputEventType.CandidateChanged.ToString()) candChangedCount++;
+        Assert(candChangedCount == 1, "Duplicate CandidateChanged with same ID is deduplicated");
+
+        // 保存イベント列からの再計算一致
+        KanaTrialMetrics recomputed = KanaTextInputMetrics.RecomputeFromEvents("あい", circleEvents, out string reconText);
+        Assert(reconText == "あい" && recomputed.IF == circleM.IF && recomputed.MSD == circleM.MSD &&
+               recomputed.IntentionalActionCount == circleM.IntentionalActionCount &&
+               Math.Abs(recomputed.TaskTimeSec - circleM.TaskTimeSec) < 0.001,
+            "Final text and basic metrics are recomputable from event records");
+
+        // 19-5. トラッキング喪失とHandTravel（喪失前後の直線接続禁止・手役割別集計）
+        KanaTextInputEventRecorder travelRec = new KanaTextInputEventRecorder();
+        travelRec.BeginTrial("T_TRAVEL", "circle", 10.0, 0.1);
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.InputHand, IsTracked = true, LocalPosition = new Vector2(0f, 0f), RealtimeSeconds = 10.0 });
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.InputHand, IsTracked = true, LocalPosition = new Vector2(10f, 0f), RealtimeSeconds = 10.05 });
+        // 喪失発生 (0.2s >= 0.1s 閾値)
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.InputHand, IsTracked = false, LocalPosition = Vector2.zero, RealtimeSeconds = 10.10 });
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.InputHand, IsTracked = false, LocalPosition = Vector2.zero, RealtimeSeconds = 10.25 });
+        // 大きく離れた座標(100, 0)で復帰しても喪失前後を直結しない
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.InputHand, IsTracked = true, LocalPosition = new Vector2(100f, 0f), RealtimeSeconds = 10.30 });
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.InputHand, IsTracked = true, LocalPosition = new Vector2(105f, 0f), RealtimeSeconds = 10.35 });
+        // AuxHand独立集計
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.AuxHand, IsTracked = true, LocalPosition = new Vector2(0f, 0f), RealtimeSeconds = 10.0 });
+        travelRec.RecordHandSample(new KanaHandTrackingSample { HandRole = KanaEvaluationHandRole.AuxHand, IsTracked = true, LocalPosition = new Vector2(0f, 7f), RealtimeSeconds = 10.1 });
+        KanaTrialMetrics travelM = travelRec.FinishTrial(KanaTrialOutcome.Completed, "あ", "あ", 11.0, "done", out _);
+        Assert(travelM.TrackingLossCount == 1 && Math.Abs(travelM.TrackingLossSec - 0.2) < 0.001, "Tracking loss count=1 and duration=0.2s");
+        Assert(Math.Abs(travelM.InputHandTravel - 15.0) < 0.01 && Math.Abs(travelM.AuxHandTravel - 7.0) < 0.01,
+            "HandTravel excludes tracking-loss jump and separates InputHand/AuxHand");
+
+        // 19-6. 課題セット検証・均衡化順序・方式間課題非重複
+        HashSet<char> basicChars = KanaTextInputTaskCatalog.CreateBasicHiraganaCharSet();
+        Assert(basicChars.Count == 46, "Basic hiragana set has 46 chars");
+        Assert(!KanaTextInputTaskCatalog.ValidateTaskCharacters("きょうはいいてんきです", basicChars, out List<char> bad) && bad.Contains('ょ') && bad.Contains('で'),
+            "Unsupported chars (ょ, で) are blocked by validator");
+
+        bool allDefaultTasksValid = true;
+        foreach (KanaEvaluationTaskItem t in KanaTextInputTaskCatalog.GetDefaultPracticeSentences())
+            if (!KanaTextInputTaskCatalog.ValidateTaskCharacters(t.target_text, basicChars, out _)) allDefaultTasksValid = false;
+        foreach (KanaEvaluationTaskItem t in KanaTextInputTaskCatalog.GetDefaultProductionSentences())
+            if (!KanaTextInputTaskCatalog.ValidateTaskCharacters(t.target_text, basicChars, out _)) allDefaultTasksValid = false;
+        List<KanaEvaluationTaskItem> randTasks1 = KanaTextInputTaskCatalog.BuildDefaultRandomTasks(6);
+        List<KanaEvaluationTaskItem> randTasks2 = KanaTextInputTaskCatalog.BuildDefaultRandomTasks(6);
+        Assert(randTasks1.Count >= 6 && randTasks1[0].target_text == randTasks2[0].target_text && randTasks1[0].target_text.Length == 6,
+            "Deterministic fixed-seed random tasks reproduce identically");
+        foreach (KanaEvaluationTaskItem t in randTasks1)
+            if (!KanaTextInputTaskCatalog.ValidateTaskCharacters(t.target_text, basicChars, out _)) allDefaultTasksValid = false;
+        Assert(allDefaultTasksValid, "All default practice, production, and random tasks contain only supported basic hiragana");
+
+        Assert(KanaTextInputTaskCatalog.GetCounterbalancedMethodOrders(new[] { "circle", "sector" }).Count == 2, "2 methods -> AB/BA (2 orders)");
+        Assert(KanaTextInputTaskCatalog.GetCounterbalancedMethodOrders(new[] { "circle", "sector", "dial" }).Count == 6, "3 methods -> 6 permutations");
+
+        KanaEvaluationSessionConfig schedCfg = new KanaEvaluationSessionConfig
+        {
+            method_order = new[] { "circle", "sector" },
+            practice_sentence_count = 2,
+            production_sentence_count = 2,
+            production_random_count = 2
+        };
+        List<KanaScheduledTrial> sched = KanaTextInputTaskCatalog.BuildSessionSchedule(schedCfg);
+        Assert(sched.Count == 12, "Default preset schedule has 12 trials (2 methods x (2 practice + 2 sentence + 2 random))");
+        HashSet<string> prodIds = new HashSet<string>();
+        bool noDuplicateProd = true;
+        for (int i = 0; i < sched.Count; i++)
+            if (!sched[i].task.is_practice && !prodIds.Add(sched[i].task.task_id)) noDuplicateProd = false;
+        Assert(noDuplicateProd, "Production task IDs do not repeat across methods in a session");
+
+        // 19-7. 集計除外（練習・中止・無効を本番集計から除外）
+        List<KanaTrialResult> mixResults = new List<KanaTrialResult>
+        {
+            new KanaTrialResult { method_id = "circle", is_practice = true, outcome = KanaTrialOutcome.Completed, metrics = specEx },
+            new KanaTrialResult { method_id = "circle", is_practice = false, outcome = KanaTrialOutcome.Aborted, metrics = specEx },
+            new KanaTrialResult { method_id = "circle", is_practice = false, outcome = KanaTrialOutcome.Invalidated, metrics = specEx },
+            new KanaTrialResult { method_id = "circle", is_practice = false, outcome = KanaTrialOutcome.Completed, metrics = specEx }
+        };
+        List<KanaMethodSummaryStats> stats = KanaMethodSummaryStats.SummarizeByMethod(mixResults);
+        Assert(stats.Count == 1 && stats[0].ProductionCompletedCount == 1 && stats[0].PracticeCount == 1 && stats[0].AbortedCount == 1 && stats[0].InvalidatedCount == 1,
+            "Production summary excludes practice, aborted, and invalidated trials");
+
+        // 19-8. Exporter: UTF-8 BOM, 日本語, 列数, null空欄, 二重保存防止, 連続セッション非上書き, 保存エラー処理
+        string tempRoot = Path.Combine(Path.GetTempPath(), "KalmiaEvalTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            KanaTextInputEvaluationExporter exp1 = new KanaTextInputEvaluationExporter();
+            KanaEvaluationSessionConfig cfg1 = new KanaEvaluationSessionConfig { participant_id = "P_TEST", session_id = "S_UNIT" };
+            bool init1 = exp1.TryInitializeSession(tempRoot, cfg1, new KanaInputMethodMetadata(), "2022.3.38f1", "1.0", "UnitTest", out string err1);
+            Assert(init1 && string.IsNullOrEmpty(err1), "Exporter initializes session folder");
+
+            KanaTrialResult r1 = new KanaTrialResult
+            {
+                trial_id = "T001_circle_S_BASIC_01",
+                trial_order = 1,
+                method_id = "circle",
+                is_practice = false,
+                task_id = "S_BASIC_01",
+                set_id = KanaTextInputTaskCatalog.DefaultBasicSetId,
+                task_mode = KanaEvaluationMode.Sentence,
+                task_seed = 0,
+                target_text = "あいう, \"テスト\"",
+                final_text = "",
+                outcome = KanaTrialOutcome.Completed,
+                end_reason = "user_completed",
+                metrics = zeroOut
+            };
+            bool save1 = exp1.TrySaveTrial(r1, circleEvents, out string sErr1);
+            // 同一trial_idの二重保存要求は無視される
+            bool saveDup = exp1.TrySaveTrial(r1, circleEvents, out _);
+            Assert(save1 && saveDup && string.IsNullOrEmpty(sErr1), "Exporter saves trial and prevents duplicate trial_id");
+
+            byte[] csvBytes = File.ReadAllBytes(exp1.TrialsCsvPath);
+            Assert(csvBytes.Length >= 3 && csvBytes[0] == 0xEF && csvBytes[1] == 0xBB && csvBytes[2] == 0xBF, "trials.csv has UTF-8 BOM");
+            string[] csvLines = File.ReadAllLines(exp1.TrialsCsvPath, Encoding.UTF8);
+            Assert(csvLines.Length == 2, "trials.csv has 1 header + 1 data row (no duplicate)");
+            Assert(csvLines[0].Split(',').Length == KanaTextInputEvaluationExporter.ExpectedCsvColumnCount, "trials.csv header column count matches");
+            Assert(csvLines[1].Contains("\"あいう, \"\"テスト\"\"\""), "trials.csv escapes commas, quotes, and preserves Japanese");
+
+            string[] jsonlLines = File.ReadAllLines(exp1.EventsJsonlPath, Encoding.UTF8);
+            Assert(jsonlLines.Length == circleEvents.Count && jsonlLines[0].StartsWith("{") && jsonlLines[0].EndsWith("}"), "events.jsonl writes 1 JSON object per line");
+
+            string sessionJson = File.ReadAllText(exp1.SessionJsonPath, Encoding.UTF8);
+            Assert(sessionJson.Contains("\"schema_version\"") && sessionJson.Contains("\"P_TEST\"") && sessionJson.Contains("\"metrics_definition\""),
+                "session.json contains schema_version, participant_id, and metrics_definition");
+
+            // 連続セッションは上書きせず別フォルダ作成
+            KanaTextInputEvaluationExporter exp2 = new KanaTextInputEvaluationExporter();
+            KanaEvaluationSessionConfig cfg2 = new KanaEvaluationSessionConfig { participant_id = "P_TEST", session_id = "S_UNIT" };
+            bool init2 = exp2.TryInitializeSession(tempRoot, cfg2, new KanaInputMethodMetadata(), "2022.3.38f1", "1.0", "UnitTest", out _);
+            Assert(init2 && exp2.SessionDirectory != exp1.SessionDirectory, "Consecutive sessions do not overwrite existing session folder");
+
+            // 保存エラー時に黙殺せずエラーを返却
+            KanaTextInputEvaluationExporter badExp = new KanaTextInputEvaluationExporter();
+            bool badInit = badExp.TryInitializeSession(string.Empty, cfg1, new KanaInputMethodMetadata(), "2022.3.38f1", "1.0", "UnitTest", out string badErr);
+            Assert(!badInit && !string.IsNullOrEmpty(badErr), "Exporter reports save error without swallowing");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, true);
         }
     }
 }
