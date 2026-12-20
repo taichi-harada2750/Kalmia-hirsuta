@@ -5,22 +5,6 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// KanaRingLayoutによって自動生成されたオブジェクトを識別するためのマーカーです。
-/// 手動配置オブジェクトを誤って削除しないために使用します。
-/// </summary>
-public class KanaGeneratedKeyMarker : MonoBehaviour
-{
-    [SerializeField] private string keyId;
-
-    public string KeyId => keyId;
-
-    public void SetKeyId(string id)
-    {
-        keyId = id;
-    }
-}
-
-/// <summary>
 /// かな文字盤のメインリング（10行・回転対応）、中央「閉じる」キー（非回転）、
 /// 共通サブリング（5候補・非回転）、およびリング外の編集キー群（非回転）を
 /// 共通テンプレート/Prefabから自動生成・配置します。
@@ -242,19 +226,56 @@ public class KanaRingLayout : MonoBehaviour
 
     public void ClearGeneratedKeys(Action<GameObject> onObjectDestroyed = null)
     {
+        HashSet<GameObject> targets = new HashSet<GameObject>();
+
         KanaGeneratedKeyMarker[] markers = GetComponentsInChildren<KanaGeneratedKeyMarker>(true);
-        for (int i = markers.Length - 1; i >= 0; i--)
+        for (int i = 0; i < markers.Length; i++)
         {
-            if (markers[i] == null)
+            if (markers[i] != null)
+                targets.Add(markers[i].gameObject);
+        }
+
+        // 旧シーンでKanaGeneratedKeyMarkerが欠落していた生成済みキーも確実に回収して重複を防ぐ
+        KanaRowTrigger[] rows = GetComponentsInChildren<KanaRowTrigger>(true);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (rows[i] != null)
+                targets.Add(rows[i].gameObject);
+        }
+
+        KanaCharacterView[] views = GetComponentsInChildren<KanaCharacterView>(true);
+        for (int i = 0; i < views.Length; i++)
+        {
+            if (views[i] != null)
+                targets.Add(views[i].gameObject);
+        }
+
+        KanaActionKeyTrigger[] actions = GetComponentsInChildren<KanaActionKeyTrigger>(true);
+        for (int i = 0; i < actions.Length; i++)
+        {
+            if (actions[i] != null)
+                targets.Add(actions[i].gameObject);
+        }
+
+        foreach (GameObject target in targets)
+        {
+            if (target == null)
                 continue;
 
-            GameObject target = markers[i].gameObject;
+            // Play中はDestroyがフレーム末遅延のため、即座に非表示・親離脱して重複表示を防ぐ
             if (onObjectDestroyed != null)
+            {
                 onObjectDestroyed(target);
+            }
             else if (Application.isPlaying)
+            {
+                target.SetActive(false);
                 Destroy(target);
+            }
             else
+            {
                 DestroyImmediate(target);
+            }
         }
 
         rowTriggers.Clear();
@@ -263,12 +284,11 @@ public class KanaRingLayout : MonoBehaviour
     }
 
     /// <summary>
-    /// メインリングを指定角度（Z軸）に回転し、各行キーの文字を正立維持します。
+    /// メインリングを指定角度（Z軸）に回転し、全10行キーの文字を正立維持します。
     /// キーの再生成は行わず、Collider・閉じるキー・編集キー・サブリングとの整合を保ちます。
     /// </summary>
     public void ApplyRowRingRotation(float angleDeg)
     {
-        // 万一「閉じる」キーがmainRingContainerに残っている場合は回転前に隔離する
         ReparentCloseKeyToCenterControls();
 
         if (mainRingContainer != null)
@@ -282,6 +302,17 @@ public class KanaRingLayout : MonoBehaviour
         {
             if (rowTriggers[i] != null)
                 rowTriggers[i].transform.localRotation = uprightRotation;
+        }
+
+        // 参照漏れによる傾き残存を防ぐため、mainRingContainer直下の全KanaRowTriggerにも正立を同期
+        if (mainRingContainer != null)
+        {
+            KanaRowTrigger[] allMainRows = mainRingContainer.GetComponentsInChildren<KanaRowTrigger>(true);
+            for (int i = 0; i < allMainRows.Length; i++)
+            {
+                if (allMainRows[i] != null)
+                    allMainRows[i].transform.localRotation = uprightRotation;
+            }
         }
     }
 
@@ -519,19 +550,55 @@ public class KanaRingLayout : MonoBehaviour
         candidateViews.Clear();
         actionTriggers.Clear();
 
-        KanaGeneratedKeyMarker[] markers = GetComponentsInChildren<KanaGeneratedKeyMarker>(true);
-        for (int i = 0; i < markers.Length; i++)
+        // KanaGeneratedKeyMarkerが欠落していても既存キーを確実に収集し、重複生成を防ぐ
+        HashSet<KanaRow> seenRows = new HashSet<KanaRow>();
+        KanaRowTrigger[] allRows = GetComponentsInChildren<KanaRowTrigger>(true);
+        for (int i = 0; i < allRows.Length; i++)
         {
-            if (markers[i] == null)
+            KanaRowTrigger rt = allRows[i];
+            if (rt == null || !rt.gameObject.activeSelf)
                 continue;
 
-            GameObject obj = markers[i].gameObject;
-            if (obj.TryGetComponent(out KanaRowTrigger rowTrigger))
-                rowTriggers.Add(rowTrigger);
-            if (obj.TryGetComponent(out KanaCharacterView view))
+            if (seenRows.Add(rt.Row))
+            {
+                rowTriggers.Add(rt);
+                EnsureComponent<KanaGeneratedKeyMarker>(rt.gameObject).SetKeyId($"row_{rt.Row}");
+            }
+            else if (Application.isPlaying)
+            {
+                // 同一行の重複キーが残存していた場合は非表示にして二重描画・傾き残存を防ぐ
+                rt.gameObject.SetActive(false);
+            }
+        }
+
+        HashSet<KanaFlickDirection> seenDirs = new HashSet<KanaFlickDirection>();
+        KanaCharacterView[] allViews = GetComponentsInChildren<KanaCharacterView>(true);
+        for (int i = 0; i < allViews.Length; i++)
+        {
+            KanaCharacterView view = allViews[i];
+            if (view == null)
+                continue;
+
+            if (seenDirs.Add(view.Direction))
+            {
                 candidateViews.Add(view);
-            if (obj.TryGetComponent(out KanaActionKeyTrigger actionTrigger))
-                actionTriggers.Add(actionTrigger);
+                EnsureComponent<KanaGeneratedKeyMarker>(view.gameObject).SetKeyId($"candidate_{view.Direction}");
+            }
+        }
+
+        HashSet<KanaEditAction> seenActions = new HashSet<KanaEditAction>();
+        KanaActionKeyTrigger[] allActions = GetComponentsInChildren<KanaActionKeyTrigger>(true);
+        for (int i = 0; i < allActions.Length; i++)
+        {
+            KanaActionKeyTrigger act = allActions[i];
+            if (act == null || !act.gameObject.activeSelf)
+                continue;
+
+            if (seenActions.Add(act.Action))
+            {
+                actionTriggers.Add(act);
+                EnsureComponent<KanaGeneratedKeyMarker>(act.gameObject).SetKeyId($"action_{act.Action}");
+            }
         }
 
         rowTriggers.Sort((a, b) => a.Row.CompareTo(b.Row));

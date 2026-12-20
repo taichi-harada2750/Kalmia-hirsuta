@@ -83,8 +83,8 @@ Material:
     - _ZWrite: 1
     m_Colors:
     - _Color: {r: 0, g: 0.64312774, b: 0.8301887, a: 1}
-    - _CoreA: {r: 138.28229, g: -185.98174, b: 27.9008, a: 0}
-    - _CoreB: {r: -77.66967, g: -197.86617, b: 27.90016, a: 0}
+    - _CoreA: {r: 130.18745, g: 3.1283708, b: 27.904783, a: 0}
+    - _CoreB: {r: 0.0009074211, g: -0.0044800043, b: 27.902632, a: 0}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
     - _OutlineColor: {r: 0.09999997, g: 0.5, b: 0.6, a: 1}
   m_BuildTextureStacks: []

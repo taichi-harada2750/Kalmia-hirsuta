@@ -957,6 +957,9 @@ public class KanaRingController : MonoBehaviour
         ClearRuntimeSelections();
         state = KanaInputState.Ready;
         SetActionKeysInteractable(true);
+        // 現在の回転角を保持したまま全10行の正立と通常表示を同期する
+        if (ringLayout != null)
+            ringLayout.ApplyRowRingRotation(rotationLogic.CurrentAngleDeg);
         RefreshRowKeyVisuals();
         RefreshActionKeyVisuals();
     }
@@ -974,6 +977,8 @@ public class KanaRingController : MonoBehaviour
         state = KanaInputState.SubRingWaiting;
         SetSubRingVisible(true);
         SetActionKeysInteractable(false);
+        if (ringLayout != null)
+            ringLayout.ApplyRowRingRotation(rotationLogic.CurrentAngleDeg);
         RefreshRowKeyVisuals();
         RefreshCandidateSelectionFeedback();
     }
@@ -1291,6 +1296,8 @@ public class KanaRingController : MonoBehaviour
 
         SetSubRingVisible(true);
         SetActionKeysInteractable(false);
+        if (ringLayout != null)
+            ringLayout.ApplyRowRingRotation(rotationLogic.CurrentAngleDeg);
         RefreshRowKeyVisuals();
 
         string centerCh = activeRowEntry.GetCharacter(KanaFlickDirection.Center);
@@ -1608,7 +1615,8 @@ public class KanaRingController : MonoBehaviour
 
     private void RefreshRowKeyVisuals()
     {
-        bool selectingRow = state == KanaInputState.RowGrabbed || IsSubRingOpenState();
+        bool isSubRingOpen = IsSubRingOpenState();
+        bool isRowGrabbed = state == KanaInputState.RowGrabbed;
         bool inputLocked = !inputHandGuard.IsUnlocked;
 
         foreach (KeyValuePair<KanaRow, KanaRowTrigger> pair in rowTriggerMap)
@@ -1617,8 +1625,10 @@ public class KanaRingController : MonoBehaviour
             if (trigger == null)
                 continue;
 
-            bool isActiveRow = selectingRow && selectedRow.HasValue && pair.Key == selectedRow.Value;
-            bool isDimmed = (selectingRow && !isActiveRow) || inputLocked;
+            // サブリング展開中は選択元の行キーも含め全10行を減光し、中央候補との重複表示を防ぐ。
+            // 展開前のRowGrabbed中のみ選択元の行キーを強調する。
+            bool isActiveRow = isRowGrabbed && selectedRow.HasValue && pair.Key == selectedRow.Value;
+            bool isDimmed = isSubRingOpen || (isRowGrabbed && !isActiveRow) || inputLocked;
             bool isHovered = (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease) &&
                              inputHoverTarget.Kind == KanaHitTargetKind.Row &&
                              inputHoverTarget.Row == pair.Key;

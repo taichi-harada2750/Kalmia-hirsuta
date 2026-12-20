@@ -339,6 +339,33 @@ public static class KanaTextInputSelfTests
         Assert(!hitOnRow.IsValid && !hitOnClose.IsValid, "Edit-only HitTest excludes row and center close keys");
         Assert(hitOnLeftEdit.Kind == KanaHitTargetKind.Action && hitOnLeftEdit.Action == KanaEditAction.Backspace, "Edit-only HitTest selects left-placed edit key");
 
+        // 17. Phase 2.10.1: 任意角度回転後の角度保持と全10行HitTest一致
+        KanaRingRotationLogic rotKeep = default;
+        rotKeep.Reset(0f);
+        rotKeep.BeginDrag(new Vector2(100f, 0f));
+        rotKeep.UpdateDrag(new Vector2(0f, 100f), Vector2.zero, 0.016f, 1.5f, 1.0f, 12f);
+        float keptAngle = rotKeep.CurrentAngleDeg;
+        rotKeep.StopImmediately();
+        Assert(Mathf.Abs(rotKeep.CurrentAngleDeg - keptAngle) < 0.01f, "StopImmediately preserves ring rotation angle");
+
+        List<KanaCircleHitArea> rotatedAllTen = new List<KanaCircleHitArea>(10);
+        float rad = keptAngle * Mathf.Deg2Rad;
+        float cos = Mathf.Cos(rad);
+        float sin = Mathf.Sin(rad);
+        for (int i = 0; i < 10; i++)
+        {
+            Vector2 p = KanaRingLayoutMath.CalculateRingPosition(i, 10, 90f, 0f);
+            Vector2 rp = new Vector2(p.x * cos - p.y * sin, p.x * sin + p.y * cos);
+            rotatedAllTen.Add(new KanaCircleHitArea(KanaHitTarget.ForRow((KanaRow)i), rp, 22f));
+        }
+        bool allTenRotatedHit = true;
+        for (int i = 0; i < 10; i++)
+        {
+            KanaHitTarget h = KanaKeyboardHitTester.ResolveTarget(rotatedAllTen[i].Center, rotatedAllTen, null, KanaHitTarget.None, 3f);
+            if (h.Kind != KanaHitTargetKind.Row || h.Row != (KanaRow)i) allTenRotatedHit = false;
+        }
+        Assert(allTenRotatedHit, "All 10 rotated row keys match HitTest at arbitrary angle");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");
