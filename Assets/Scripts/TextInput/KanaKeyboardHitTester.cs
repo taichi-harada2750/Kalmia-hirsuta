@@ -208,6 +208,58 @@ public struct KanaSubRingHitResult
 }
 
 /// <summary>
+/// 環状セクター（扇形）キーの共通幾何定義です（Phase 2.11）。
+/// 角度は「上(0, +1)を0度・時計回り正」のリングローカル角度で指定します。
+/// </summary>
+public struct KanaSectorHitArea
+{
+    public KanaHitTarget Target;
+    public float InnerRadius;
+    public float OuterRadius;
+    public float CenterAngleCwDeg;
+    public float HalfSpanDeg;
+
+    public KanaSectorHitArea(
+        KanaHitTarget target,
+        float innerRadius,
+        float outerRadius,
+        float centerAngleCwDeg,
+        float halfSpanDeg)
+    {
+        Target = target;
+        InnerRadius = Mathf.Max(0f, innerRadius);
+        OuterRadius = Mathf.Max(InnerRadius, outerRadius);
+        CenterAngleCwDeg = KanaRingLayoutMath.NormalizeAngle360(centerAngleCwDeg);
+        HalfSpanDeg = Mathf.Clamp(halfSpanDeg, 0f, 180f);
+    }
+}
+
+/// <summary>
+/// サブリング外周の扇形候補キーの幾何定義です（Phase 2.11）。
+/// </summary>
+public struct KanaSubRingSectorCandidate
+{
+    public KanaFlickDirection Direction;
+    public string Character;
+    public float CenterAngleCwDeg;
+    public float HalfSpanDeg;
+
+    public bool IsValidCandidate => !string.IsNullOrEmpty(Character) && HalfSpanDeg > 0f;
+
+    public KanaSubRingSectorCandidate(
+        KanaFlickDirection direction,
+        string character,
+        float centerAngleCwDeg,
+        float halfSpanDeg)
+    {
+        Direction = direction;
+        Character = character ?? string.Empty;
+        CenterAngleCwDeg = KanaRingLayoutMath.NormalizeAngle360(centerAngleCwDeg);
+        HalfSpanDeg = Mathf.Clamp(halfSpanDeg, 0f, 180f);
+    }
+}
+
+/// <summary>
 /// 物理Colliderに依存せず、カーソル中心座標と各キーのRectTransform領域から
 /// 常に最大1つの操作対象を決定的に算出する座標ベースHitTesterです。
 /// </summary>
@@ -412,6 +464,236 @@ public static class KanaKeyboardHitTester
         float cancelThreshold = Mathf.Max(0f, candidateOuterRadius) + Mathf.Max(0f, cancelOuterMargin);
         if (distFromSubCenter > cancelThreshold)
             return KanaSubRingHitResult.CancelOutside(distFromSubCenter);
+
+        return KanaSubRingHitResult.None;
+    }
+
+    /// <summary>
+    /// Sectorモード用：メインリングの環状セクター群と矩形キー群（中央閉じる・編集キー等）を
+    /// 同一の共通座標系で判定し、対象を1つだけ返します（Phase 2.11）。
+    /// 視覚的な境界余白は論理判定の隙間にせず、0/360度跨ぎ・リング回転角を含めて一意に決定します。
+    /// </summary>
+    public static KanaHitTarget ResolveSectorAndRectTarget(
+        Vector2 pointerLocal,
+        Vector2 ringCenterLocal,
+        float ringRotationZDeg,
+        IReadOnlyList<KanaSectorHitArea> sectorAreas,
+        IReadOnlyList<KanaRectHitArea> rectAreas,
+        KanaHitTarget previousTarget,
+        float radialHysteresis = 3f,
+        float angleHysteresisDeg = 3f,
+        float rectHysteresisMargin = 3f,
+        float tieEpsilon = 0.01f)
+    {
+        // 1. まず矩形キー（中央閉じる・編集キー等）を既存と同じ基準で評価
+        KanaHitTarget rectHit = ResolveTarget(
+            pointerLocal, null, rectAreas, previousTarget, rectHysteresisMargin, tieEpsilon);
+        if (rectHit.IsValid)
+            return rectHit;
+
+        if (sectorAreas == null || sectorAreas.Count == 0)
+            return KanaHitTarget.None;
+
+        Vector2 rel = pointerLocal - ringCenterLocal;
+        float dist = rel.magnitude;
+        if (dist <= 0.0001f)
+            return KanaHitTarget.None;
+
+        // UnityのZ軸正回転は反時計回り(CCW)。上=0度・時計回り正のローカル角へ戻すには +ringRotationZDeg を加算する。
+        float pointerCwDeg = KanaRingLayoutMath.VectorToClockwiseTopAngleDeg(rel);
+        float ringLocalCwDeg = KanaRingLayoutMath.NormalizeAngle360(pointerCwDeg + ringRotationZDeg);
+
+        float safeRadialHyst = Mathf.Max(0f, radialHysteresis);
+        float safeAngleHyst = Mathf.Clamp(angleHysteresisDeg, 0f, 15f);
+
+        // 2. 前候補がセクター内かつ角度・半径ヒステリシス範囲に留まっているか先に確認
+        if (previousTarget.IsValid && previousTarget.Kind == KanaHitTargetKind.Row)
+        {
+            for (int i = 0; i < sectorAreas.Count; i++)
+            {
+                KanaSectorHitArea area = sectorAreas[i];
+                if (!area.Target.SameTarget(previousTarget))
+                    continue;
+
+                bool inRadialHyst = dist >= Mathf.Max(0f, area.InnerRadius - safeRadialHyst) &&
+                                    dist <= area.OuterRadius + safeRadialHyst;
+                float angleDiff = Mathf.Abs(KanaRingLayoutMath.ShortestAngleDiffDeg(area.CenterAngleCwDeg, ringLocalCwDeg));
+                if (inRadialHyst && angleDiff <= area.HalfSpanDeg + safeAngleHyst)
+                {
+                    KanaHitTarget kept = area.Target;
+                    float midR = (area.InnerRadius + area.OuterRadius) * 0.5f;
+                    Vector2 sectorCenterLocal = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(
+                        KanaRingLayoutMath.NormalizeAngle360(area.CenterAngleCwDeg - ringRotationZDeg)) * midR;
+                    kept.DistanceToCenter = (rel - sectorCenterLocal).magnitude;
+                    return kept;
+                }
+                break;
+            }
+        }
+
+        // 3. 厳密な環状セクター判定（論理境界に隙間なし・最短角度差で一意決定）
+        KanaHitTarget bestTarget = KanaHitTarget.None;
+        float bestAngleDiff = float.PositiveInfinity;
+        bool tied = false;
+
+        for (int i = 0; i < sectorAreas.Count; i++)
+        {
+            KanaSectorHitArea area = sectorAreas[i];
+            if (!area.Target.IsValid || area.OuterRadius <= area.InnerRadius)
+                continue;
+
+            if (dist < area.InnerRadius || dist > area.OuterRadius)
+                continue;
+
+            float angleDiff = Mathf.Abs(KanaRingLayoutMath.ShortestAngleDiffDeg(area.CenterAngleCwDeg, ringLocalCwDeg));
+            if (angleDiff > area.HalfSpanDeg + 0.001f)
+                continue;
+
+            if (!bestTarget.IsValid || angleDiff < bestAngleDiff - 0.001f)
+            {
+                bestTarget = area.Target;
+                bestAngleDiff = angleDiff;
+                tied = false;
+            }
+            else if (Mathf.Abs(angleDiff - bestAngleDiff) <= 0.001f)
+            {
+                tied = true;
+            }
+        }
+
+        if (!bestTarget.IsValid)
+            return KanaHitTarget.None;
+
+        // 境界完全一致時は、前候補がなければ決定的に先に見つかった候補またはNone（論理境界は半開区間 [center-half, center+half) で一意化）
+        if (tied)
+        {
+            // 半開区間ルール：時計回り方向で次のセクターへ進む側（delta >= 0）を優先して穴を作らない
+            for (int i = 0; i < sectorAreas.Count; i++)
+            {
+                KanaSectorHitArea area = sectorAreas[i];
+                if (dist < area.InnerRadius || dist > area.OuterRadius)
+                    continue;
+
+                float signed = KanaRingLayoutMath.ShortestAngleDiffDeg(area.CenterAngleCwDeg, ringLocalCwDeg);
+                if (signed >= -area.HalfSpanDeg && signed < area.HalfSpanDeg)
+                {
+                    bestTarget = area.Target;
+                    break;
+                }
+            }
+        }
+
+        // 選択セクターの代表中心までの距離を格納
+        for (int i = 0; i < sectorAreas.Count; i++)
+        {
+            if (sectorAreas[i].Target.SameTarget(bestTarget))
+            {
+                float midR = (sectorAreas[i].InnerRadius + sectorAreas[i].OuterRadius) * 0.5f;
+                Vector2 sectorCenterLocal = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(
+                    KanaRingLayoutMath.NormalizeAngle360(sectorAreas[i].CenterAngleCwDeg - ringRotationZDeg)) * midR;
+                bestTarget.DistanceToCenter = (rel - sectorCenterLocal).magnitude;
+                break;
+            }
+        }
+
+        return bestTarget;
+    }
+
+    /// <summary>
+    /// Sectorモード用：サブリングの中央円形候補＋外周4扇形候補＋外側取消領域を判定します（Phase 2.11）。
+    /// 内側の空白帯や疎な行の未割当スロットでは None を返し、誤確定も誤取消も行いません。
+    /// </summary>
+    public static KanaSubRingHitResult ResolveSubRingSectorTarget(
+        Vector2 pointerLocal,
+        Vector2 subRingCenterLocal,
+        string centerCharacter,
+        float centerRadius,
+        float sectorInnerRadius,
+        float sectorOuterRadius,
+        IReadOnlyList<KanaSubRingSectorCandidate> outerSectors,
+        float cancelOuterMargin,
+        bool hasPreviousCandidate,
+        KanaFlickDirection previousDirection,
+        float radialHysteresis = 4f,
+        float angleHysteresisDeg = 5f)
+    {
+        Vector2 rel = pointerLocal - subRingCenterLocal;
+        float dist = rel.magnitude;
+        float safeCenterR = Mathf.Max(0f, centerRadius);
+        float safeInnerR = Mathf.Max(safeCenterR, sectorInnerRadius);
+        float safeOuterR = Mathf.Max(safeInnerR, sectorOuterRadius);
+        float safeRadialHyst = Mathf.Max(0f, radialHysteresis);
+        float safeAngleHyst = Mathf.Clamp(angleHysteresisDeg, 0f, 20f);
+
+        // 1. 中央候補（独立円形キー）を最優先で判定（他候補からの復帰も妨げない）
+        bool hasCenter = !string.IsNullOrEmpty(centerCharacter) && safeCenterR > 0f;
+        if (hasCenter)
+        {
+            float effectiveCenterR = (hasPreviousCandidate && previousDirection == KanaFlickDirection.Center)
+                ? safeCenterR + safeRadialHyst
+                : safeCenterR;
+            if (dist <= effectiveCenterR)
+                return KanaSubRingHitResult.ForCandidate(KanaFlickDirection.Center, centerCharacter, dist);
+        }
+
+        // 2. 外周扇形帯の判定（角度ヒステリシス付き）
+        bool prevIsOuter = hasPreviousCandidate && previousDirection != KanaFlickDirection.Center;
+        float effectiveMinR = prevIsOuter ? Mathf.Max(safeCenterR, safeInnerR - safeRadialHyst) : safeInnerR;
+        float effectiveMaxR = prevIsOuter ? safeOuterR + safeRadialHyst : safeOuterR;
+
+        if (dist >= effectiveMinR && dist <= effectiveMaxR && outerSectors != null && dist > 0.0001f)
+        {
+            float pointerCwDeg = KanaRingLayoutMath.VectorToClockwiseTopAngleDeg(rel);
+
+            // 前候補が外周扇形でヒステリシス内に留まっていれば維持
+            if (prevIsOuter)
+            {
+                for (int i = 0; i < outerSectors.Count; i++)
+                {
+                    KanaSubRingSectorCandidate cand = outerSectors[i];
+                    if (cand.Direction == previousDirection && cand.IsValidCandidate)
+                    {
+                        float diff = Mathf.Abs(KanaRingLayoutMath.ShortestAngleDiffDeg(cand.CenterAngleCwDeg, pointerCwDeg));
+                        if (diff <= cand.HalfSpanDeg + safeAngleHyst)
+                            return KanaSubRingHitResult.ForCandidate(cand.Direction, cand.Character, dist);
+                        break;
+                    }
+                }
+            }
+
+            // 厳密な象限セクター判定（半開区間 [center-half, center+half) で境界を一意化）
+            if (dist >= safeInnerR && dist <= safeOuterR)
+            {
+                KanaSubRingSectorCandidate matched = default;
+                bool found = false;
+                float bestDiff = float.PositiveInfinity;
+
+                for (int i = 0; i < outerSectors.Count; i++)
+                {
+                    KanaSubRingSectorCandidate cand = outerSectors[i];
+                    float signed = KanaRingLayoutMath.ShortestAngleDiffDeg(cand.CenterAngleCwDeg, pointerCwDeg);
+                    float absDiff = Mathf.Abs(signed);
+                    if (absDiff <= cand.HalfSpanDeg + 0.001f)
+                    {
+                        if (!found || absDiff < bestDiff - 0.001f ||
+                            (Mathf.Abs(absDiff - bestDiff) <= 0.001f && signed >= -cand.HalfSpanDeg && signed < cand.HalfSpanDeg))
+                        {
+                            matched = cand;
+                            bestDiff = absDiff;
+                            found = true;
+                        }
+                    }
+                }
+
+                if (found && matched.IsValidCandidate)
+                    return KanaSubRingHitResult.ForCandidate(matched.Direction, matched.Character, dist);
+            }
+        }
+
+        // 3. 最外周＋取消余白の外側のみ取消領域（内側の空白帯や未割当スロットでは取消しない）
+        float cancelThreshold = safeOuterR + Mathf.Max(0f, cancelOuterMargin);
+        if (dist > cancelThreshold)
+            return KanaSubRingHitResult.CancelOutside(dist);
 
         return KanaSubRingHitResult.None;
     }

@@ -64,6 +64,18 @@ public enum KanaEditPanelSide
 }
 
 /// <summary>
+/// かな文字盤のキー形状モードです（Phase 2.11）。
+/// 既存シーン・Prefabの未設定値（0）が Circle になるよう Circle = 0 を維持します。
+/// </summary>
+public enum KanaKeyShape
+{
+    /// <summary>従来の円形キー方式（Phase 2.10.1 互換既定）。</summary>
+    Circle = 0,
+    /// <summary>環状セクター（扇形）キー方式（中央候補は独立円形キー）。</summary>
+    Sector = 1
+}
+
+/// <summary>
 /// サブリングの5方向（中央＋斜め4方向）を表します。
 /// 表示配置と角度判定で共通利用します。
 /// </summary>
@@ -676,6 +688,63 @@ public static class KanaRingLayoutMath
         return new Vector2(
             radius * Mathf.Sin(angleRad),
             radius * Mathf.Cos(angleRad));
+    }
+
+    /// <summary>
+    /// 角度を [0, 360) 度へ正規化します。
+    /// </summary>
+    public static float NormalizeAngle360(float angleDeg)
+    {
+        float a = angleDeg % 360f;
+        if (a < 0f) a += 360f;
+        if (a >= 360f) a -= 360f;
+        return a;
+    }
+
+    /// <summary>
+    /// 2Dベクトルから「上(0, +1)を0度・時計回り正」の角度 [0, 360) を算出します。
+    /// CalculateRingPosition の角度規則と完全に一致します。
+    /// </summary>
+    public static float VectorToClockwiseTopAngleDeg(Vector2 v)
+    {
+        return NormalizeAngle360(Mathf.Atan2(v.x, v.y) * Mathf.Rad2Deg);
+    }
+
+    /// <summary>
+    /// 「上を0度・時計回り正」の角度から単位ベクトルを算出します。
+    /// </summary>
+    public static Vector2 ClockwiseTopAngleToUnitVector(float cwAngleDeg)
+    {
+        float rad = cwAngleDeg * Mathf.Deg2Rad;
+        return new Vector2(Mathf.Sin(rad), Mathf.Cos(rad));
+    }
+
+    /// <summary>
+    /// 2つの時計回り角度の最短符号付き差（[-180, +180]）を返します。
+    /// </summary>
+    public static float ShortestAngleDiffDeg(float fromDeg, float toDeg)
+    {
+        return Mathf.DeltaAngle(fromDeg, toDeg);
+    }
+
+    /// <summary>
+    /// サブリングの斜め4方向に対応する「上=0度・時計回り正」の中心角を返します。
+    /// </summary>
+    public static float GetSubRingDirectionClockwiseAngleDeg(KanaFlickDirection direction)
+    {
+        switch (direction)
+        {
+            case KanaFlickDirection.TopRight:
+                return 45f;
+            case KanaFlickDirection.BottomRight:
+                return 135f;
+            case KanaFlickDirection.BottomLeft:
+                return 225f;
+            case KanaFlickDirection.TopLeft:
+                return 315f;
+            default:
+                return 0f;
+        }
     }
 
     public static float CalculateAdjacentCenterDistance(int count, float radius)

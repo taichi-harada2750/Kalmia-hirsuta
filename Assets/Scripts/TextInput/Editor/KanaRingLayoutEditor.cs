@@ -24,10 +24,19 @@ public class KanaRingLayoutEditor : Editor
         MessageType msgType = hasWarning ? MessageType.Warning : MessageType.Info;
 
         string sideLabel = layout.EditPanelSide == KanaEditPanelSide.Left ? "左配置" : "右配置";
+        string shapeLabel = layout.KeyShape == KanaKeyShape.Sector ? "Sector (扇形)" : "Circle (円形)";
         string summary =
+            $"[形状モード] {shapeLabel}\n" +
             $"[メインリング] 隣接中心距離: {report.RowAdjacentCenterDistance:F1} / 直径: {layout.RowKeyDiameter:F1} / 余白: {report.RowGap:F1}\n" +
             $"[サブリング] 中央-周辺余白: {report.SubCenterToOuterGap:F1} / 周辺間余白: {report.SubOuterAdjacentGap:F1} (ヒステリシス: {hysteresis:F1})\n" +
             $"[干渉・外接 ({sideLabel})] リング-編集キー余白: {report.MainRingToEditPanelGap:F1} / メイン全体サイズ: {totalSize.x:F1} x {totalSize.y:F1}";
+
+        if (layout.KeyShape == KanaKeyShape.Sector)
+        {
+            layout.GetMainSectorRadii(out float mIn, out float mOut);
+            layout.GetSubSectorRadii(out float sCenter, out float sIn, out float sOut);
+            summary += $"\n[Sector半径] メイン: 内R={mIn:F1} / 外R={mOut:F1} | サブ: 中央R={sCenter:F1} / 外周内R={sIn:F1} / 外周外R={sOut:F1}";
+        }
 
         if (report.HasRowOverlap)
             summary += "\n⚠ 行キーの間隔が狭すぎます。mainRingRadiusを広げるかrowKeyDiameterを小さくしてください。";
@@ -38,7 +47,7 @@ public class KanaRingLayoutEditor : Editor
 
         EditorGUILayout.HelpBox(summary, msgType);
 
-        if (GUILayout.Button("寸法を既存キーへ反映（再生成なし）"))
+        if (GUILayout.Button("寸法・形状を既存キーへ反映（再生成なし）"))
         {
             ApplyLayoutOnlyWithUndo(layout, controller);
         }

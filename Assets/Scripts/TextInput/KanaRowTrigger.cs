@@ -16,10 +16,14 @@ public class KanaRowTrigger : MonoBehaviour
     [Header("Visual Feedback")]
     [SerializeField] private TMP_Text label;
     [SerializeField] private Image background;
+    [SerializeField] private KanaSectorGraphic sectorGraphic;
     [SerializeField] private Color normalBackgroundColor = new Color(1f, 1f, 1f, 0.96f);
     [SerializeField] private Color hoverBackgroundColor = new Color(0.84f, 0.93f, 1f, 1f);
     [SerializeField] private Color activeBackgroundColor = new Color(0.60f, 0.85f, 1f, 1f);
     [SerializeField] private Color dimmedBackgroundColor = new Color(0.95f, 0.95f, 0.97f, 0.25f);
+    [SerializeField] private Color normalOutlineColor = new Color(0.76f, 0.80f, 0.86f, 0.9f);
+    [SerializeField] private Color hoverOutlineColor = new Color(0.32f, 0.62f, 0.92f, 1f);
+    [SerializeField] private Color dimmedOutlineColor = new Color(0.80f, 0.82f, 0.86f, 0.25f);
     [SerializeField] private Color normalLabelColor = new Color(0.14f, 0.16f, 0.22f, 1f);
     [SerializeField] private Color dimmedLabelColor = new Color(0.35f, 0.37f, 0.42f, 0.28f);
     [SerializeField] private Vector3 hoverScale = new Vector3(1.08f, 1.08f, 1f);
@@ -29,8 +33,11 @@ public class KanaRowTrigger : MonoBehaviour
 
     private Vector3 normalScale = Vector3.one;
     private bool initialized;
+    private bool isSectorMode;
 
     public KanaRow Row => row;
+    public bool IsSectorMode => isSectorMode;
+    public TMP_Text Label => label;
 
     private void Awake()
     {
@@ -53,6 +60,8 @@ public class KanaRowTrigger : MonoBehaviour
             label = GetComponentInChildren<TMP_Text>(true);
         if (background == null)
             background = GetComponent<Image>();
+        if (sectorGraphic == null)
+            sectorGraphic = GetComponentInChildren<KanaSectorGraphic>(true);
     }
 
     public void Configure(KanaRingController controller, KanaRow targetRow, string displayLabel)
@@ -67,28 +76,130 @@ public class KanaRowTrigger : MonoBehaviour
         SetVisualState(false, false, false);
     }
 
+    /// <summary>
+    /// Circle / Sector の描画形状を切り替えます（Phase 2.11）。
+    /// </summary>
+    public void ConfigureVisualShape(
+        bool useSector,
+        float innerRadius,
+        float outerRadius,
+        float startCwDeg,
+        float endCwDeg,
+        Vector2 labelLocalPosition,
+        Vector2 labelBoxSize,
+        int arcSegments = 16,
+        float outlineThickness = 1.5f)
+    {
+        InitializeIfNeeded();
+        isSectorMode = useSector;
+
+        if (background != null)
+            background.enabled = !useSector;
+
+        if (useSector)
+        {
+            if (sectorGraphic == null)
+            {
+                GameObject visObj = new GameObject("SectorVisual", typeof(RectTransform), typeof(CanvasRenderer), typeof(KanaSectorGraphic));
+                visObj.layer = gameObject.layer;
+                visObj.transform.SetParent(transform, false);
+                visObj.transform.SetAsFirstSibling();
+
+                RectTransform visRt = visObj.GetComponent<RectTransform>();
+                visRt.anchorMin = new Vector2(0.5f, 0.5f);
+                visRt.anchorMax = new Vector2(0.5f, 0.5f);
+                visRt.pivot = new Vector2(0.5f, 0.5f);
+                visRt.anchoredPosition = Vector2.zero;
+                visRt.sizeDelta = Vector2.zero;
+                visRt.localScale = Vector3.one;
+                visRt.localRotation = Quaternion.identity;
+
+                sectorGraphic = visObj.GetComponent<KanaSectorGraphic>();
+            }
+
+            sectorGraphic.gameObject.SetActive(true);
+            sectorGraphic.SetSectorGeometry(innerRadius, outerRadius, startCwDeg, endCwDeg, arcSegments, outlineThickness);
+
+            if (label != null)
+            {
+                RectTransform labelRt = label.rectTransform;
+                labelRt.anchorMin = new Vector2(0.5f, 0.5f);
+                labelRt.anchorMax = new Vector2(0.5f, 0.5f);
+                labelRt.pivot = new Vector2(0.5f, 0.5f);
+                labelRt.anchoredPosition = labelLocalPosition;
+                labelRt.sizeDelta = labelBoxSize;
+                labelRt.localScale = Vector3.one;
+            }
+        }
+        else
+        {
+            if (sectorGraphic != null)
+                sectorGraphic.gameObject.SetActive(false);
+
+            if (label != null)
+            {
+                RectTransform labelRt = label.rectTransform;
+                labelRt.anchorMin = Vector2.zero;
+                labelRt.anchorMax = Vector2.one;
+                labelRt.pivot = new Vector2(0.5f, 0.5f);
+                labelRt.offsetMin = new Vector2(3f, 2f);
+                labelRt.offsetMax = new Vector2(-3f, -2f);
+                labelRt.localRotation = Quaternion.identity;
+                labelRt.localScale = Vector3.one;
+            }
+        }
+
+        SetVisualState(false, false, false);
+    }
+
+    public void SetUprightRotation(float ringAngleDeg)
+    {
+        InitializeIfNeeded();
+        Quaternion upright = Quaternion.Euler(0f, 0f, -ringAngleDeg);
+        if (isSectorMode)
+        {
+            transform.localRotation = Quaternion.identity;
+            if (label != null)
+                label.rectTransform.localRotation = upright;
+        }
+        else
+        {
+            transform.localRotation = upright;
+            if (label != null)
+                label.rectTransform.localRotation = Quaternion.identity;
+        }
+    }
+
     public void SetVisualState(bool isHovered, bool isActiveRow, bool isDimmed)
     {
         InitializeIfNeeded();
 
-        if (background != null)
+        Color fillCol = isDimmed
+            ? dimmedBackgroundColor
+            : isActiveRow ? activeBackgroundColor
+            : isHovered ? hoverBackgroundColor
+            : normalBackgroundColor;
+
+        if (isSectorMode && sectorGraphic != null)
         {
-            if (isDimmed)
-                background.color = dimmedBackgroundColor;
-            else if (isActiveRow)
-                background.color = activeBackgroundColor;
-            else if (isHovered)
-                background.color = hoverBackgroundColor;
-            else
-                background.color = normalBackgroundColor;
+            Color borderCol = isDimmed
+                ? dimmedOutlineColor
+                : (isHovered || isActiveRow) ? hoverOutlineColor : normalOutlineColor;
+            sectorGraphic.SetColors(fillCol, borderCol);
+            transform.localScale = normalScale;
+        }
+        else
+        {
+            if (background != null)
+                background.color = fillCol;
+
+            transform.localScale = (!isDimmed && (isHovered || isActiveRow))
+                ? Vector3.Scale(normalScale, hoverScale)
+                : normalScale;
         }
 
         if (label != null)
             label.color = isDimmed ? dimmedLabelColor : normalLabelColor;
-
-        transform.localScale = (!isDimmed && (isHovered || isActiveRow))
-            ? Vector3.Scale(normalScale, hoverScale)
-            : normalScale;
     }
 
     private void OnTriggerEnter(Collider other)

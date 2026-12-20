@@ -32,6 +32,20 @@ public class KanaRingLayout : MonoBehaviour
     [SerializeField] private float editFontSize = 13f;
     [SerializeField] private float closeFontSize = 14f;
 
+    [Header("Key Shape Mode (Phase 2.11)")]
+    [Tooltip("Circle: 既存の円形キー方式（既定）。Sector: 環状セクター（扇形）キー方式。")]
+    [SerializeField] private KanaKeyShape keyShape = KanaKeyShape.Circle;
+    [Tooltip("Sectorモード時のセクター間の視覚的な隙間（度）。HitTestの論理境界には隙間を作りません。")]
+    [SerializeField] private float sectorVisualGapDeg = 2f;
+    [SerializeField] private float sectorOutlineThickness = 1.5f;
+    [SerializeField] private int sectorArcSegments = 16;
+    [Tooltip("OFF（既定）時は既存のリング半径・キー直径から比較可能な内外半径を自動算出します。ON時のみ下の個別値を使用します。")]
+    [SerializeField] private bool overrideSectorRadii = false;
+    [SerializeField] private float customMainSectorInnerRadius = 76f;
+    [SerializeField] private float customMainSectorOuterRadius = 128f;
+    [SerializeField] private float customSubSectorInnerRadius = 49f;
+    [SerializeField] private float customSubSectorOuterRadius = 99f;
+
     [Header("Main Ring Geometry (Canvas Local Units)")]
     [Tooltip("メインリング半径 R。10キー時の隣接中心間距離は 2*R*sin(pi/10) ≈ 0.618*R。")]
     [SerializeField] private float mainRingRadius = 90f;
@@ -72,6 +86,7 @@ public class KanaRingLayout : MonoBehaviour
     public RectTransform SubRingContainer => subRingContainer;
     public RectTransform EditKeysContainer => editKeysContainer;
 
+    public KanaKeyShape KeyShape => keyShape;
     public float MainRingRadius => mainRingRadius;
     public float StartAngleDeg => startAngleDeg;
     public float RowKeyDiameter => rowKeyDiameter;
@@ -81,6 +96,40 @@ public class KanaRingLayout : MonoBehaviour
     public KanaEditPanelSide EditPanelSide => editPanelSide;
     public Vector2 EditPanelOffset => editPanelOffset;
     public Vector2 EditKeySize => editKeySize;
+
+    /// <summary>
+    /// メインリングのSector描画・HitTestで共通利用する内外半径を返します（Phase 2.11）。
+    /// </summary>
+    public void GetMainSectorRadii(out float innerRadius, out float outerRadius)
+    {
+        if (overrideSectorRadii)
+        {
+            innerRadius = Mathf.Max(closeKeyDiameter * 0.5f + 2f, customMainSectorInnerRadius);
+            outerRadius = Mathf.Max(innerRadius + 8f, customMainSectorOuterRadius);
+            return;
+        }
+
+        float minHole = closeKeyDiameter * 0.5f + 4f;
+        innerRadius = Mathf.Max(minHole, mainRingRadius - rowKeyDiameter * 0.5f);
+        outerRadius = Mathf.Max(innerRadius + 8f, mainRingRadius + rowKeyDiameter * 0.5f);
+    }
+
+    /// <summary>
+    /// サブリングのSector描画・HitTestで共通利用する中央円半径および外周セクターの内外半径を返します（Phase 2.11）。
+    /// </summary>
+    public void GetSubSectorRadii(out float centerRadius, out float innerRadius, out float outerRadius)
+    {
+        centerRadius = Mathf.Max(4f, candidateKeyDiameter * 0.5f);
+        if (overrideSectorRadii)
+        {
+            innerRadius = Mathf.Max(centerRadius + 2f, customSubSectorInnerRadius);
+            outerRadius = Mathf.Max(innerRadius + 8f, customSubSectorOuterRadius);
+            return;
+        }
+
+        innerRadius = Mathf.Max(centerRadius + 4f, subRingRadius - candidateKeyDiameter * 0.5f);
+        outerRadius = Mathf.Max(innerRadius + 8f, subRingRadius + candidateKeyDiameter * 0.5f);
+    }
 
     private struct EditKeySpec
     {
@@ -297,11 +346,10 @@ public class KanaRingLayout : MonoBehaviour
         if (centerControlsContainer != null)
             centerControlsContainer.localRotation = Quaternion.identity;
 
-        Quaternion uprightRotation = Quaternion.Euler(0f, 0f, -angleDeg);
         for (int i = 0; i < rowTriggers.Count; i++)
         {
             if (rowTriggers[i] != null)
-                rowTriggers[i].transform.localRotation = uprightRotation;
+                rowTriggers[i].SetUprightRotation(angleDeg);
         }
 
         // 参照漏れによる傾き残存を防ぐため、mainRingContainer直下の全KanaRowTriggerにも正立を同期
@@ -311,7 +359,7 @@ public class KanaRingLayout : MonoBehaviour
             for (int i = 0; i < allMainRows.Length; i++)
             {
                 if (allMainRows[i] != null)
-                    allMainRows[i].transform.localRotation = uprightRotation;
+                    allMainRows[i].SetUprightRotation(angleDeg);
             }
         }
     }
@@ -379,9 +427,15 @@ public class KanaRingLayout : MonoBehaviour
 
         float currentRingAngle = mainRingContainer != null ? mainRingContainer.localEulerAngles.z : 0f;
 
-        // メインリングの10行を等間隔円形配置
+        // メインリングの10行を等間隔配置（Circle / Sector 切替対応）
         int rowCount = rowTriggers.Count;
+        bool useSector = keyShape == KanaKeyShape.Sector;
+        GetMainSectorRadii(out float mainInR, out float mainOutR);
+        float mainMidR = (mainInR + mainOutR) * 0.5f;
+        float rowHalfSpan = rowCount > 0 ? (180f / rowCount) : 18f;
+        float halfVisualGap = Mathf.Clamp(sectorVisualGapDeg * 0.5f, 0f, rowHalfSpan * 0.4f);
         Vector2 rowSize = new Vector2(rowKeyDiameter, rowKeyDiameter);
+
         for (int i = 0; i < rowCount; i++)
         {
             KanaRowTrigger trigger = rowTriggers[i];
@@ -392,19 +446,45 @@ public class KanaRingLayout : MonoBehaviour
             trigger.Configure(controller, entry.row, entry.rowLabel);
 
             RectTransform rt = trigger.GetComponent<RectTransform>();
-            Vector2 pos = KanaRingLayoutMath.CalculateRingPosition(i, rowCount, mainRingRadius, startAngleDeg);
-            ConfigureCenteredRect(rt, pos, rowSize);
+            float centerCwDeg = startAngleDeg + (360f * i / rowCount);
+            if (useSector)
+            {
+                ConfigureCenteredRect(rt, Vector2.zero, Vector2.zero);
+                Vector2 labelPos = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(centerCwDeg) * mainMidR;
+                trigger.ConfigureVisualShape(
+                    true,
+                    mainInR,
+                    mainOutR,
+                    centerCwDeg - rowHalfSpan + halfVisualGap,
+                    centerCwDeg + rowHalfSpan - halfVisualGap,
+                    labelPos,
+                    rowSize,
+                    sectorArcSegments,
+                    sectorOutlineThickness);
+            }
+            else
+            {
+                Vector2 pos = KanaRingLayoutMath.CalculateRingPosition(i, rowCount, mainRingRadius, startAngleDeg);
+                ConfigureCenteredRect(rt, pos, rowSize);
+                trigger.ConfigureVisualShape(false, 0f, 0f, 0f, 0f, Vector2.zero, rowSize);
+            }
+
             SyncLabelFontSize(trigger.gameObject, rowFontSize);
             SyncBoxCollider(trigger.gameObject, rowSize);
         }
 
         ApplyRowRingRotation(currentRingAngle);
 
-        // サブリング5候補（中央あ段を含む）を方向テーブルとcandidateKeyDiameterに従って配置
+        // サブリング5候補（中央は常に円形、外周4方向はCircle / Sector切替対応）
         if (subRingContainer != null)
             subRingContainer.localRotation = Quaternion.identity;
 
+        GetSubSectorRadii(out _, out float subInR, out float subOutR);
+        float subMidR = (subInR + subOutR) * 0.5f;
+        float subHalfVisualGap = Mathf.Clamp(sectorVisualGapDeg * 0.5f, 0f, 15f);
         Vector2 candSize = new Vector2(candidateKeyDiameter, candidateKeyDiameter);
+        Transform centerCandidateTransform = null;
+
         for (int i = 0; i < candidateViews.Count; i++)
         {
             KanaCharacterView view = candidateViews[i];
@@ -412,10 +492,40 @@ public class KanaRingLayout : MonoBehaviour
                 continue;
 
             RectTransform rt = view.GetComponent<RectTransform>();
-            Vector2 pos = KanaTable.GetDirectionOffset(view.Direction, subRingRadius);
-            ConfigureCenteredRect(rt, pos, candSize);
+            if (view.Direction == KanaFlickDirection.Center)
+            {
+                ConfigureCenteredRect(rt, Vector2.zero, candSize);
+                view.ConfigureVisualShape(false, 0f, 0f, 0f, 0f, Vector2.zero, candSize);
+                centerCandidateTransform = view.transform;
+            }
+            else if (useSector)
+            {
+                float dirCwDeg = KanaRingLayoutMath.GetSubRingDirectionClockwiseAngleDeg(view.Direction);
+                ConfigureCenteredRect(rt, Vector2.zero, Vector2.zero);
+                Vector2 labelPos = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(dirCwDeg) * subMidR;
+                view.ConfigureVisualShape(
+                    true,
+                    subInR,
+                    subOutR,
+                    dirCwDeg - 45f + subHalfVisualGap,
+                    dirCwDeg + 45f - subHalfVisualGap,
+                    labelPos,
+                    candSize,
+                    Mathf.Max(sectorArcSegments, 20),
+                    sectorOutlineThickness);
+            }
+            else
+            {
+                Vector2 pos = KanaTable.GetDirectionOffset(view.Direction, subRingRadius);
+                ConfigureCenteredRect(rt, pos, candSize);
+                view.ConfigureVisualShape(false, 0f, 0f, 0f, 0f, Vector2.zero, candSize);
+            }
+
             view.SetFontSize(candidateFontSize);
         }
+
+        if (centerCandidateTransform != null)
+            centerCandidateTransform.SetAsLastSibling();
 
         // 中央「閉じる」キーとリング外編集キー群（左右配置対応）
         int cols = Mathf.Max(1, editColumns);
@@ -489,7 +599,16 @@ public class KanaRingLayout : MonoBehaviour
     /// </summary>
     public void GetMainLayoutLocalBounds(out Vector2 min, out Vector2 max)
     {
-        float mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
+        float mainExtent;
+        if (keyShape == KanaKeyShape.Sector)
+        {
+            GetMainSectorRadii(out _, out mainExtent);
+        }
+        else
+        {
+            mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
+        }
+
         float closeExtent = closeKeyDiameter * 0.5f;
         float ringExtent = Mathf.Max(mainExtent, closeExtent);
         min = new Vector2(-ringExtent, -ringExtent);
@@ -502,15 +621,13 @@ public class KanaRingLayout : MonoBehaviour
         max.y = Mathf.Max(max.y, editMax.y);
     }
 
-    /// <summary>
-    /// メインリング・サブリング・編集キー群をすべて含むローカル外接矩形を算出します。
-    /// </summary>
     public void GetKeyboardLocalBounds(bool subRingAtCenter, out Vector2 min, out Vector2 max)
     {
         GetMainLayoutLocalBounds(out min, out max);
+        float subOuter = GetSubRingHalfExtent();
         float subExtent = subRingAtCenter
-            ? (subRingRadius + candidateKeyDiameter * 0.5f)
-            : (mainRingRadius + subRingRadius * 0.55f + candidateKeyDiameter * 0.5f);
+            ? subOuter
+            : (mainRingRadius + subOuter * 0.65f);
 
         min.x = Mathf.Min(min.x, -subExtent);
         min.y = Mathf.Min(min.y, -subExtent);
@@ -520,6 +637,12 @@ public class KanaRingLayout : MonoBehaviour
 
     public float GetSubRingHalfExtent()
     {
+        if (keyShape == KanaKeyShape.Sector)
+        {
+            GetSubSectorRadii(out _, out _, out float subOutR);
+            return subOutR;
+        }
+
         return subRingRadius + candidateKeyDiameter * 0.5f;
     }
 

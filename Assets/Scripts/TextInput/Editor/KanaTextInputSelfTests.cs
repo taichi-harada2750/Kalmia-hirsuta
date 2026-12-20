@@ -366,6 +366,103 @@ public static class KanaTextInputSelfTests
         }
         Assert(allTenRotatedHit, "All 10 rotated row keys match HitTest at arbitrary angle");
 
+        // 18. Phase 2.11: Sectorモード（メイン10扇形・0/360跨ぎ・任意回転・内外半径・ヒステリシス・サブリング外周4扇形）
+        Assert((int)KanaKeyShape.Circle == 0, "KanaKeyShape.Circle preserves default 0");
+        List<KanaSectorHitArea> mainSectors = new List<KanaSectorHitArea>(10);
+        for (int i = 0; i < 10; i++)
+        {
+            mainSectors.Add(new KanaSectorHitArea(
+                KanaHitTarget.ForRow((KanaRow)i), 76f, 128f, i * 36f, 18f));
+        }
+        List<KanaRectHitArea> closeOnly = new List<KanaRectHitArea>
+        {
+            new KanaRectHitArea(KanaHitTarget.ForAction(KanaEditAction.Close), Vector2.zero, new Vector2(28f, 28f))
+        };
+
+        bool allTenSectorHit = true;
+        for (int i = 0; i < 10; i++)
+        {
+            Vector2 pt = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(i * 36f) * 102f;
+            KanaHitTarget h = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+                pt, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+            if (h.Kind != KanaHitTargetKind.Row || h.Row != (KanaRow)i) allTenSectorHit = false;
+        }
+        Assert(allTenSectorHit, "Sector mode hits all 10 rows at 0deg rotation");
+
+        // 0/360度跨ぎ＆境界に穴がないこと
+        KanaHitTarget s359 = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(359f) * 102f, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        KanaHitTarget s1 = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(1f) * 102f, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        KanaHitTarget s341 = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(341f) * 102f, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        KanaHitTarget s18Exact = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(18f) * 102f, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        Assert(s359.Row == KanaRow.A && s1.Row == KanaRow.A && s341.Row == KanaRow.Wa && s18Exact.IsValid,
+            "Sector 0/360 wrap and exact boundary have no dead hole");
+
+        // 内外半径の前後
+        KanaHitTarget sInnerHole = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            new Vector2(0f, 60f), Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        KanaHitTarget sOuterOut = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            new Vector2(0f, 136f), Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        KanaHitTarget sCloseHit = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            new Vector2(0f, 10f), Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.None);
+        Assert(!sInnerHole.IsValid && !sOuterOut.IsValid && sCloseHit.Kind == KanaHitTargetKind.Action && sCloseHit.Action == KanaEditAction.Close,
+            "Sector inner hole, outer void, and center close key resolve cleanly");
+
+        // 任意回転角(+125度)でも全10行一致
+        float testRot = 125f;
+        bool allTenSectorRotated = true;
+        for (int i = 0; i < 10; i++)
+        {
+            float screenCw = KanaRingLayoutMath.NormalizeAngle360(i * 36f - testRot);
+            Vector2 pt = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(screenCw) * 102f;
+            KanaHitTarget h = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+                pt, Vector2.zero, testRot, mainSectors, closeOnly, KanaHitTarget.None);
+            if (h.Kind != KanaHitTargetKind.Row || h.Row != (KanaRow)i) allTenSectorRotated = false;
+        }
+        Assert(allTenSectorRotated, "Sector mode hits all 10 rows at arbitrary rotation 125deg");
+
+        // Sector専用角度ヒステリシス(3deg)
+        KanaHitTarget sHystHold = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(19.5f) * 102f, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.ForRow(KanaRow.A), 3f, 3f);
+        KanaHitTarget sHystSwitch = KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(22f) * 102f, Vector2.zero, 0f, mainSectors, closeOnly, KanaHitTarget.ForRow(KanaRow.A), 3f, 3f);
+        Assert(sHystHold.Row == KanaRow.A && sHystSwitch.Row == KanaRow.Ka, "Sector angle hysteresis holds then switches");
+
+        // サブリングSector（中央円＋外周4扇形＋内側空白None＋疎な行未割当None＋外側CancelOutside）
+        List<KanaSubRingSectorCandidate> subASectors = new List<KanaSubRingSectorCandidate>
+        {
+            new KanaSubRingSectorCandidate(KanaFlickDirection.TopRight, "い", 45f, 45f),
+            new KanaSubRingSectorCandidate(KanaFlickDirection.BottomRight, "う", 135f, 45f),
+            new KanaSubRingSectorCandidate(KanaFlickDirection.BottomLeft, "え", 225f, 45f),
+            new KanaSubRingSectorCandidate(KanaFlickDirection.TopLeft, "お", 315f, 45f),
+        };
+        KanaSubRingHitResult subSecCenter = KanaKeyboardHitTester.ResolveSubRingSectorTarget(
+            new Vector2(5f, 5f), Vector2.zero, "あ", 25f, 49f, 99f, subASectors, 18f, false, KanaFlickDirection.Center);
+        KanaSubRingHitResult subSecGapIn = KanaKeyboardHitTester.ResolveSubRingSectorTarget(
+            new Vector2(0f, 36f), Vector2.zero, "あ", 25f, 49f, 99f, subASectors, 18f, false, KanaFlickDirection.Center);
+        KanaSubRingHitResult subSecI = KanaKeyboardHitTester.ResolveSubRingSectorTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(45f) * 74f, Vector2.zero, "あ", 25f, 49f, 99f, subASectors, 18f, false, KanaFlickDirection.Center);
+        KanaSubRingHitResult subSecCancel = KanaKeyboardHitTester.ResolveSubRingSectorTarget(
+            new Vector2(0f, 125f), Vector2.zero, "あ", 25f, 49f, 99f, subASectors, 18f, false, KanaFlickDirection.Center);
+        Assert(subSecCenter.IsCandidate && subSecCenter.Character == "あ" &&
+               subSecGapIn.Kind == KanaSubRingHitKind.None &&
+               subSecI.IsCandidate && subSecI.Character == "い" &&
+               subSecCancel.IsCancelOutside,
+            "SubRing sector center, inner gap None, outer candidate, and outer cancel all match");
+
+        // 疎な行(や行)の未割当方向(TopRight)はNone
+        List<KanaSubRingSectorCandidate> subYaSectors = new List<KanaSubRingSectorCandidate>
+        {
+            new KanaSubRingSectorCandidate(KanaFlickDirection.BottomRight, "ゆ", 135f, 45f),
+            new KanaSubRingSectorCandidate(KanaFlickDirection.TopLeft, "よ", 315f, 45f),
+        };
+        KanaSubRingHitResult subSecYaEmpty = KanaKeyboardHitTester.ResolveSubRingSectorTarget(
+            KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(45f) * 74f, Vector2.zero, "や", 25f, 49f, 99f, subYaSectors, 18f, false, KanaFlickDirection.Center);
+        Assert(subSecYaEmpty.Kind == KanaSubRingHitKind.None, "SubRing sector sparse unassigned quadrant returns None");
+
         if (failures.Count == 0)
         {
             Debug.Log($"[KanaTextInputSelfTests] ALL PASSED ({passed}/{passed})");

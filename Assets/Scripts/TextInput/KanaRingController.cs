@@ -75,6 +75,16 @@ public class KanaRingController : MonoBehaviour
     [Tooltip("展開中の候補外接範囲から外側取消領域が始まるまでの余白（Canvasローカル単位）。")]
     [SerializeField] private float subRingCancelOuterMargin = 18f;
 
+    [Header("Sector HitTest Tuning (Phase 2.11 / Sector Mode Only)")]
+    [Tooltip("Sectorモード時のメインリング角度境界ヒステリシス（度）。Circleモードには影響しません。")]
+    [SerializeField] private float sectorMainAngleHysteresisDeg = 3f;
+    [Tooltip("Sectorモード時のメインリング内外半径ヒステリシス（Canvasローカル単位）。")]
+    [SerializeField] private float sectorMainRadialHysteresis = 3f;
+    [Tooltip("Sectorモード時のサブリング外周角度ヒステリシス（度）。")]
+    [SerializeField] private float sectorSubAngleHysteresisDeg = 5f;
+    [Tooltip("Sectorモード時のサブリング内外半径ヒステリシス（Canvasローカル単位）。")]
+    [SerializeField] private float sectorSubRadialHysteresis = 4f;
+
     [Header("Main Ring Rotation (RingScrollController_Angular Compatible)")]
     [SerializeField] private bool enableRingRotation = true;
     [SerializeField] private float rotationAngleThreshold = 1.5f;
@@ -101,8 +111,10 @@ public class KanaRingController : MonoBehaviour
         new Dictionary<KanaEditAction, KanaActionKeyTrigger>();
 
     private readonly List<KanaCircleHitArea> circleHitBuffer = new List<KanaCircleHitArea>(12);
+    private readonly List<KanaSectorHitArea> sectorHitBuffer = new List<KanaSectorHitArea>(12);
     private readonly List<KanaRectHitArea> rectHitBuffer = new List<KanaRectHitArea>(12);
     private readonly List<KanaCandidateHitArea> candidateHitBuffer = new List<KanaCandidateHitArea>(5);
+    private readonly List<KanaSubRingSectorCandidate> subSectorCandidateBuffer = new List<KanaSubRingSectorCandidate>(4);
     private readonly Dictionary<KISHand, Transform> liveCursorCache = new Dictionary<KISHand, Transform>();
 
     private KanaInputState state = KanaInputState.Hidden;
@@ -1152,6 +1164,46 @@ public class KanaRingController : MonoBehaviour
                 halfSize));
         }
 
+        if (ringLayout.KeyShape == KanaKeyShape.Sector)
+        {
+            sectorHitBuffer.Clear();
+            ringLayout.GetMainSectorRadii(out float mainInR, out float mainOutR);
+            int rowCount = rows.Count;
+            float halfSpan = rowCount > 0 ? (180f / rowCount) : 18f;
+            for (int i = 0; i < rowCount; i++)
+            {
+                KanaRowTrigger row = rows[i];
+                if (row == null || !row.gameObject.activeInHierarchy)
+                    continue;
+
+                float centerCwDeg = ringLayout.StartAngleDeg + (360f * i / rowCount);
+                sectorHitBuffer.Add(new KanaSectorHitArea(
+                    KanaHitTarget.ForRow(row.Row),
+                    mainInR,
+                    mainOutR,
+                    centerCwDeg,
+                    halfSpan));
+            }
+
+            Vector2 ringCenterLocal = Vector2.zero;
+            if (ringLayout.MainRingContainer != null)
+            {
+                Vector3 ringOriginLocal3 = kbRect.InverseTransformPoint(ringLayout.MainRingContainer.position);
+                ringCenterLocal = new Vector2(ringOriginLocal3.x, ringOriginLocal3.y);
+            }
+
+            return KanaKeyboardHitTester.ResolveSectorAndRectTarget(
+                pointerKeyboardLocal,
+                ringCenterLocal,
+                rotationLogic.CurrentAngleDeg,
+                sectorHitBuffer,
+                rectHitBuffer,
+                previousTarget,
+                sectorMainRadialHysteresis,
+                sectorMainAngleHysteresisDeg,
+                hitTestHysteresisMargin);
+        }
+
         return KanaKeyboardHitTester.ResolveTarget(
             pointerKeyboardLocal,
             circleHitBuffer,
@@ -1214,6 +1266,49 @@ public class KanaRingController : MonoBehaviour
         RectTransform subParent = ringLayout.SubRingContainer.parent as RectTransform;
         if (subParent == null)
             return KanaSubRingHitResult.None;
+
+        if (ringLayout.KeyShape == KanaKeyShape.Sector)
+        {
+            ringLayout.GetSubSectorRadii(out float centerR, out float subInR, out float subOutR);
+            string centerChar = string.Empty;
+            subSectorCandidateBuffer.Clear();
+
+            IReadOnlyList<KanaCharacterView> sectorViews = ringLayout.CandidateViews;
+            for (int i = 0; i < sectorViews.Count; i++)
+            {
+                KanaCharacterView view = sectorViews[i];
+                if (view == null || !view.gameObject.activeInHierarchy || !view.HasCharacter)
+                    continue;
+
+                if (view.Direction == KanaFlickDirection.Center)
+                {
+                    centerChar = view.Character;
+                }
+                else
+                {
+                    float dirCwDeg = KanaRingLayoutMath.GetSubRingDirectionClockwiseAngleDeg(view.Direction);
+                    subSectorCandidateBuffer.Add(new KanaSubRingSectorCandidate(
+                        view.Direction,
+                        view.Character,
+                        dirCwDeg,
+                        45f));
+                }
+            }
+
+            return KanaKeyboardHitTester.ResolveSubRingSectorTarget(
+                pointerSubParentLocal,
+                flickOriginLocalPosition,
+                centerChar,
+                centerR,
+                subInR,
+                subOutR,
+                subSectorCandidateBuffer,
+                subRingCancelOuterMargin,
+                hasPreviousCandidate,
+                previousDirection,
+                sectorSubRadialHysteresis,
+                sectorSubAngleHysteresisDeg);
+        }
 
         candidateHitBuffer.Clear();
         IReadOnlyList<KanaCharacterView> views = ringLayout.CandidateViews;
