@@ -24,14 +24,16 @@ public class KanaRingLayoutEditor : Editor
         MessageType msgType = hasWarning ? MessageType.Warning : MessageType.Info;
 
         string sideLabel = layout.EditPanelSide == KanaEditPanelSide.Left ? "左配置" : "右配置";
-        string shapeLabel = layout.KeyShape == KanaKeyShape.Sector ? "Sector (扇形)" : "Circle (円形)";
+        string shapeLabel = layout.IsDialMode
+            ? $"Dial (黒電話ダイヤル / Circle表示流用 / 方向:{layout.DialDirection} / ストッパー:{layout.DialStopperAngleDeg:F1}°)"
+            : (layout.KeyShape == KanaKeyShape.Sector ? "Sector (扇形)" : "Circle (円形)");
         string summary =
-            $"[形状モード] {shapeLabel}\n" +
+            $"[方式・形状] {shapeLabel}\n" +
             $"[メインリング] 隣接中心距離: {report.RowAdjacentCenterDistance:F1} / 直径: {layout.RowKeyDiameter:F1} / 余白: {report.RowGap:F1}\n" +
             $"[サブリング] 中央-周辺余白: {report.SubCenterToOuterGap:F1} / 周辺間余白: {report.SubOuterAdjacentGap:F1} (ヒステリシス: {hysteresis:F1})\n" +
             $"[干渉・外接 ({sideLabel})] リング-編集キー余白: {report.MainRingToEditPanelGap:F1} / メイン全体サイズ: {totalSize.x:F1} x {totalSize.y:F1}";
 
-        if (layout.KeyShape == KanaKeyShape.Sector)
+        if (layout.UsesSectorShape)
         {
             layout.GetMainSectorRadii(out float mIn, out float mOut);
             layout.GetSubSectorRadii(out float sCenter, out float sIn, out float sOut);

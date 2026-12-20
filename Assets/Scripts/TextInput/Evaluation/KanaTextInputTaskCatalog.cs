@@ -22,6 +22,23 @@ public static class KanaTextInputTaskCatalog
         new KanaEvaluationTaskItem("P_SENT_02", DefaultBasicSetId, KanaEvaluationMode.Practice, "あおいそらをみわたす", 0, true),
     };
 
+    /// <summary>
+    /// クイック実演・簡易評価向けの短い単語課題（基本ひらがな46文字のみ、3〜5文字）。
+    /// </summary>
+    private static readonly KanaEvaluationTaskItem[] DefaultShortWords =
+    {
+        new KanaEvaluationTaskItem("W_SHORT_01", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "さくら", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_02", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "ひまわり", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_03", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "たけのこ", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_04", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "あさひ", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_05", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "ゆきやま", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_06", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "なつやすみ", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_07", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "うみねこ", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_08", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "ほたる", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_09", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "やまみち", 0, false),
+        new KanaEvaluationTaskItem("W_SHORT_10", DefaultBasicSetId, KanaEvaluationMode.ShortWord, "はつゆき", 0, false),
+    };
+
     private static readonly KanaEvaluationTaskItem[] DefaultProductionSentences =
     {
         new KanaEvaluationTaskItem("S_BASIC_01", DefaultBasicSetId, KanaEvaluationMode.Sentence, "うみのちかくをあるきます", 0, false),
@@ -53,6 +70,11 @@ public static class KanaTextInputTaskCatalog
     public static IReadOnlyList<KanaEvaluationTaskItem> GetDefaultPracticeSentences()
     {
         return DefaultPracticeSentences;
+    }
+
+    public static IReadOnlyList<KanaEvaluationTaskItem> GetDefaultShortWords()
+    {
+        return DefaultShortWords;
     }
 
     public static IReadOnlyList<KanaEvaluationTaskItem> GetDefaultProductionSentences()
@@ -208,13 +230,15 @@ public static class KanaTextInputTaskCatalog
     public static List<KanaScheduledTrial> BuildSessionSchedule(
         KanaEvaluationSessionConfig config,
         int sentenceBlockOffset = 0,
-        int randomBlockOffset = 0)
+        int randomBlockOffset = 0,
+        int shortWordBlockOffset = 0)
     {
         List<KanaScheduledTrial> schedule = new List<KanaScheduledTrial>();
         if (config == null || config.method_order == null || config.method_order.Length == 0)
             return schedule;
 
         IReadOnlyList<KanaEvaluationTaskItem> practicePool = GetDefaultPracticeSentences();
+        IReadOnlyList<KanaEvaluationTaskItem> shortWordPool = GetDefaultShortWords();
         IReadOnlyList<KanaEvaluationTaskItem> sentencePool = GetDefaultProductionSentences();
         List<KanaEvaluationTaskItem> randomPool = BuildDefaultRandomTasks(
             config.random_string_length,
@@ -222,9 +246,11 @@ public static class KanaTextInputTaskCatalog
             string.IsNullOrEmpty(config.task_set_id) ? DefaultBasicSetId : config.task_set_id);
 
         int practiceCount = Math.Max(0, config.practice_sentence_count);
+        int shortWordCount = Math.Max(0, config.production_short_word_count);
         int sentenceCount = Math.Max(0, config.production_sentence_count);
         int randomCount = Math.Max(0, config.production_random_count);
 
+        int shortWordCursor = shortWordPool.Count > 0 ? ModPositive(shortWordBlockOffset, shortWordPool.Count) : 0;
         int sentenceCursor = sentencePool.Count > 0 ? ModPositive(sentenceBlockOffset, sentencePool.Count) : 0;
         int randomCursor = randomPool.Count > 0 ? ModPositive(randomBlockOffset, randomPool.Count) : 0;
         int orderIndex = 1;
@@ -247,7 +273,20 @@ public static class KanaTextInputTaskCatalog
                 });
             }
 
-            // 2. 本番文章課題（方式間で重複しないスライス）
+            // 2. 短い単語課題（実演・簡易評価用：方式間で重複しないスライス）
+            for (int w = 0; w < shortWordCount && shortWordPool.Count > 0; w++)
+            {
+                KanaEvaluationTaskItem src = shortWordPool[shortWordCursor % shortWordPool.Count];
+                shortWordCursor++;
+                schedule.Add(new KanaScheduledTrial
+                {
+                    trial_order = orderIndex++,
+                    method_id = methodId,
+                    task = CloneTask(src)
+                });
+            }
+
+            // 3. 本番文章課題（方式間で重複しないスライス）
             for (int s = 0; s < sentenceCount && sentencePool.Count > 0; s++)
             {
                 KanaEvaluationTaskItem src = sentencePool[sentenceCursor % sentencePool.Count];
@@ -260,7 +299,7 @@ public static class KanaTextInputTaskCatalog
                 });
             }
 
-            // 3. 本番ランダム文字列課題（方式間で重複しないスライス）
+            // 4. 本番ランダム文字列課題（方式間で重複しないスライス）
             for (int r = 0; r < randomCount && randomPool.Count > 0; r++)
             {
                 KanaEvaluationTaskItem src = randomPool[randomCursor % randomPool.Count];

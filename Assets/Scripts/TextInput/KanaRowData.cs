@@ -76,6 +76,29 @@ public enum KanaKeyShape
 }
 
 /// <summary>
+/// かな文字盤の操作方式です（Phase 3.0）。
+/// 既存シーンの未設定値（0）が Standard（Circle/Sector）になるよう Standard = 0 を維持します。
+/// </summary>
+public enum KanaInputMethodMode
+{
+    /// <summary>従来の直接Grab＋サブリング展開方式（KeyShapeによりCircle/Sectorを表示）。</summary>
+    Standard = 0,
+    /// <summary>黒電話型ダイヤル方式（行選択を回転操作で行い、段選択は円形サブリングを流用）。</summary>
+    Dial = 1
+}
+
+/// <summary>
+/// 黒電話型ダイヤルの正方向（回転方向）です（Phase 3.0）。
+/// </summary>
+public enum KanaDialDirection
+{
+    /// <summary>時計回り（既定）。</summary>
+    Clockwise = 0,
+    /// <summary>反時計回り。</summary>
+    CounterClockwise = 1
+}
+
+/// <summary>
 /// サブリングの5方向（中央＋斜め4方向）を表します。
 /// 表示配置と角度判定で共通利用します。
 /// </summary>

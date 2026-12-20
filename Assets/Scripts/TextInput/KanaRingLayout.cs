@@ -35,6 +35,20 @@ public class KanaRingLayout : MonoBehaviour
     [Header("Key Shape Mode (Phase 2.11)")]
     [Tooltip("Circle: 既存の円形キー方式（既定）。Sector: 環状セクター（扇形）キー方式。")]
     [SerializeField] private KanaKeyShape keyShape = KanaKeyShape.Circle;
+
+    [Header("Input Method & Dial Mode (Phase 3.0)")]
+    [Tooltip("Standard: 既存のCircle/Sector直接選択（既定）。Dial: 黒電話型ダイヤル方式（Circle表示を流用）。")]
+    [SerializeField] private KanaInputMethodMode inputMethodMode = KanaInputMethodMode.Standard;
+    [Tooltip("Dialモード時の正方向回転（既定: Clockwise）。")]
+    [SerializeField] private KanaDialDirection dialDirection = KanaDialDirection.Clockwise;
+    [Tooltip("Dialモード時の固定ストッパー角（上=0°・時計回り正）。既定18°（あ行0°とか行36°の中間）。")]
+    [SerializeField] private float dialStopperAngleDeg = 18f;
+    [Tooltip("メインリング外縁から固定ストッパー中心までの追加距離（Canvasローカル単位）。")]
+    [SerializeField] private float dialStopperRadiusOffset = 14f;
+    [SerializeField] private Vector2 dialStopperSize = new Vector2(26f, 26f);
+    [SerializeField] private Color dialStopperIdleColor = new Color(0.95f, 0.58f, 0.16f, 0.96f);
+    [SerializeField] private Color dialStopperDraggingColor = new Color(0.98f, 0.78f, 0.20f, 1f);
+    [SerializeField] private Color dialStopperReachedColor = new Color(0.20f, 0.82f, 0.42f, 1f);
     [Tooltip("Sectorモード時のセクター間の視覚的な隙間（度）。HitTestの論理境界には隙間を作りません。")]
     [SerializeField] private float sectorVisualGapDeg = 2f;
     [SerializeField] private float sectorOutlineThickness = 1.5f;
@@ -77,6 +91,9 @@ public class KanaRingLayout : MonoBehaviour
     private readonly List<KanaRowTrigger> rowTriggers = new List<KanaRowTrigger>();
     private readonly List<KanaCharacterView> candidateViews = new List<KanaCharacterView>();
     private readonly List<KanaActionKeyTrigger> actionTriggers = new List<KanaActionKeyTrigger>();
+    private RectTransform dialStopperRect;
+    private Image dialStopperImage;
+    private TMP_Text dialStopperLabel;
 
     public IReadOnlyList<KanaRowTrigger> RowTriggers => rowTriggers;
     public IReadOnlyList<KanaCharacterView> CandidateViews => candidateViews;
@@ -87,6 +104,11 @@ public class KanaRingLayout : MonoBehaviour
     public RectTransform EditKeysContainer => editKeysContainer;
 
     public KanaKeyShape KeyShape => keyShape;
+    public KanaInputMethodMode InputMethodMode => inputMethodMode;
+    public KanaDialDirection DialDirection => dialDirection;
+    public float DialStopperAngleDeg => dialStopperAngleDeg;
+    public bool IsDialMode => inputMethodMode == KanaInputMethodMode.Dial;
+    public bool UsesSectorShape => inputMethodMode == KanaInputMethodMode.Standard && keyShape == KanaKeyShape.Sector;
     public float MainRingRadius => mainRingRadius;
     public float StartAngleDeg => startAngleDeg;
     public float RowKeyDiameter => rowKeyDiameter;
@@ -111,6 +133,79 @@ public class KanaRingLayout : MonoBehaviour
         keyShape = newShape;
         ApplyLayoutOnly(controller);
         return true;
+    }
+
+    /// <summary>
+    /// 実行時に操作方式（Standard / Dial）を切り替えます（Phase 3.0）。
+    /// Dial選択時はCircle表示コンポーネントを流用し、固定ストッパーを表示します。
+    /// </summary>
+    public bool SetInputMethodMode(KanaInputMethodMode newMode, KanaRingController controller = null)
+    {
+        if (inputMethodMode == newMode)
+            return false;
+
+        inputMethodMode = newMode;
+        ApplyLayoutOnly(controller);
+        return true;
+    }
+
+    /// <summary>
+    /// 指定した行のリングローカル基準角（上=0°・時計回り正）を返します。
+    /// </summary>
+    public float GetRowLocalClockwiseAngleDeg(KanaRow row)
+    {
+        int count = rowTriggers.Count > 0 ? rowTriggers.Count : 10;
+        for (int i = 0; i < rowTriggers.Count; i++)
+        {
+            if (rowTriggers[i] != null && rowTriggers[i].Row == row)
+                return KanaRingLayoutMath.NormalizeAngle360(startAngleDeg + (360f * i / count));
+        }
+
+        return KanaRingLayoutMath.NormalizeAngle360(startAngleDeg + (360f * ((int)row) / count));
+    }
+
+    /// <summary>
+    /// Dialモードの固定ストッパーに対応するリング上のローカル基準座標（サブリング展開基準）を返します。
+    /// </summary>
+    public Vector2 GetDialStopperRingAnchorLocalPosition()
+    {
+        return KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(dialStopperAngleDeg) * mainRingRadius;
+    }
+
+    /// <summary>
+    /// Dialモードの固定ストッパー表示状態（通常 / 回転中 / 到達強調）を更新します。
+    /// </summary>
+    public void SetDialStopperVisualState(bool isDragging, bool isReached)
+    {
+        if (dialStopperRect == null)
+            return;
+
+        bool visible = IsDialMode;
+        if (dialStopperRect.gameObject.activeSelf != visible)
+            dialStopperRect.gameObject.SetActive(visible);
+
+        if (!visible)
+            return;
+
+        if (dialStopperImage != null)
+        {
+            if (isReached)
+                dialStopperImage.color = dialStopperReachedColor;
+            else if (isDragging)
+                dialStopperImage.color = dialStopperDraggingColor;
+            else
+                dialStopperImage.color = dialStopperIdleColor;
+        }
+
+        if (dialStopperLabel != null)
+        {
+            dialStopperLabel.text = isReached
+                ? "●"
+                : (dialDirection == KanaDialDirection.Clockwise ? "↻" : "↺");
+        }
+
+        float scale = isReached ? 1.18f : (isDragging ? 1.06f : 1.0f);
+        dialStopperRect.localScale = new Vector3(scale, scale, 1f);
     }
 
     /// <summary>
@@ -443,9 +538,9 @@ public class KanaRingLayout : MonoBehaviour
 
         float currentRingAngle = mainRingContainer != null ? mainRingContainer.localEulerAngles.z : 0f;
 
-        // メインリングの10行を等間隔配置（Circle / Sector 切替対応）
+        // メインリングの10行を等間隔配置（Circle / Sector 切替対応。DialはCircle表示を流用）
         int rowCount = rowTriggers.Count;
-        bool useSector = keyShape == KanaKeyShape.Sector;
+        bool useSector = UsesSectorShape;
         GetMainSectorRadii(out float mainInR, out float mainOutR);
         float mainMidR = (mainInR + mainOutR) * 0.5f;
         float rowHalfSpan = rowCount > 0 ? (180f / rowCount) : 18f;
@@ -588,8 +683,69 @@ public class KanaRingLayout : MonoBehaviour
             }
         }
 
+        SyncDialStopperVisual();
+
         if (subRingContainer != null)
             subRingContainer.SetAsLastSibling();
+    }
+
+    private void SyncDialStopperVisual()
+    {
+        if (centerControlsContainer == null)
+            return;
+
+        if (dialStopperRect == null)
+        {
+            Transform existing = centerControlsContainer.Find("DialStopper");
+            if (existing != null)
+            {
+                dialStopperRect = existing.GetComponent<RectTransform>();
+                dialStopperImage = existing.GetComponent<Image>();
+                dialStopperLabel = existing.GetComponentInChildren<TMP_Text>(true);
+            }
+            else if (IsDialMode)
+            {
+                GameObject obj = new GameObject("DialStopper", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                obj.layer = gameObject.layer;
+                obj.transform.SetParent(centerControlsContainer, false);
+                EnsureComponent<KanaGeneratedKeyMarker>(obj).SetKeyId("dial_stopper");
+
+                dialStopperRect = obj.GetComponent<RectTransform>();
+                dialStopperImage = obj.GetComponent<Image>();
+                dialStopperImage.raycastTarget = false;
+                if (keyBackgroundSprite != null)
+                {
+                    dialStopperImage.sprite = keyBackgroundSprite;
+                    dialStopperImage.type = Image.Type.Sliced;
+                }
+
+                GameObject lblObj = new GameObject("Label", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+                lblObj.layer = gameObject.layer;
+                lblObj.transform.SetParent(obj.transform, false);
+                RectTransform lblRt = lblObj.GetComponent<RectTransform>();
+                lblRt.anchorMin = Vector2.zero;
+                lblRt.anchorMax = Vector2.one;
+                lblRt.offsetMin = Vector2.zero;
+                lblRt.offsetMax = Vector2.zero;
+
+                TextMeshProUGUI tmp = lblObj.GetComponent<TextMeshProUGUI>();
+                if (fontAsset != null)
+                    tmp.font = fontAsset;
+                tmp.fontSize = 15f;
+                tmp.alignment = TextAlignmentOptions.Center;
+                tmp.color = Color.white;
+                tmp.raycastTarget = false;
+                dialStopperLabel = tmp;
+            }
+        }
+
+        if (dialStopperRect == null)
+            return;
+
+        float stopperR = mainRingRadius + rowKeyDiameter * 0.5f + dialStopperRadiusOffset;
+        Vector2 stopperPos = KanaRingLayoutMath.ClockwiseTopAngleToUnitVector(dialStopperAngleDeg) * stopperR;
+        ConfigureCenteredRect(dialStopperRect, stopperPos, dialStopperSize);
+        SetDialStopperVisualState(false, false);
     }
 
     private static void SyncLabelFontSize(GameObject keyObj, float fontSize)
@@ -616,13 +772,20 @@ public class KanaRingLayout : MonoBehaviour
     public void GetMainLayoutLocalBounds(out Vector2 min, out Vector2 max)
     {
         float mainExtent;
-        if (keyShape == KanaKeyShape.Sector)
+        if (UsesSectorShape)
         {
             GetMainSectorRadii(out _, out mainExtent);
         }
         else
         {
             mainExtent = mainRingRadius + rowKeyDiameter * 0.5f;
+        }
+
+        if (IsDialMode)
+        {
+            float stopperExtent = mainRingRadius + rowKeyDiameter * 0.5f + dialStopperRadiusOffset +
+                                  Mathf.Max(dialStopperSize.x, dialStopperSize.y) * 0.5f;
+            mainExtent = Mathf.Max(mainExtent, stopperExtent);
         }
 
         float closeExtent = closeKeyDiameter * 0.5f;
@@ -653,7 +816,7 @@ public class KanaRingLayout : MonoBehaviour
 
     public float GetSubRingHalfExtent()
     {
-        if (keyShape == KanaKeyShape.Sector)
+        if (UsesSectorShape)
         {
             GetSubSectorRadii(out _, out _, out float subOutR);
             return subOutR;

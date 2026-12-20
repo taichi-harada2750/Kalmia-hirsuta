@@ -20,7 +20,10 @@ public enum KanaInputState
     Closing = 7,
     SubRingWaiting = 8,
     SubRingCandidateGrabbed = 9,
-    SubRingCancelGrabbed = 10
+    SubRingCancelGrabbed = 10,
+    DialDragging = 11,
+    DialStopReached = 12,
+    DialReturning = 13
 }
 
 /// <summary>
@@ -99,6 +102,20 @@ public class KanaRingController : MonoBehaviour
     [Tooltip("全消去キーの誤操作防止用長押し時間（秒）。")]
     [SerializeField] private float clearAllHoldDuration = 0.8f;
 
+    [Header("Dial Mode Tuning (Phase 3.0)")]
+    [Tooltip("ストッパー到達とみなす許容角（度）。")]
+    [SerializeField] private float dialArrivalToleranceDeg = 3f;
+    [Tooltip("一度到達した後に逆戻りして到達解除となる追加ヒステリシス角（度）。")]
+    [SerializeField] private float dialArrivalHysteresisDeg = 5f;
+    [Tooltip("行確定または取消後にリングを基準角へ復帰させるアニメーション時間（秒）。")]
+    [SerializeField] private float dialReturnDuration = 0.2f;
+    [Tooltip("リング中心付近で角度計算を無視する半径（Canvasローカル単位）。")]
+    [SerializeField] private float dialCenterDeadRadius = 24f;
+    [Tooltip("メインリング外縁からこの距離を超えた明確な外側離脱時にダイヤル操作を取消します（Canvasローカル単位）。")]
+    [SerializeField] private float dialOuterCancelMargin = 65f;
+    [Tooltip("1フレームあたりの異常な角度ジャンプを無視する閾値（度）。")]
+    [SerializeField] private float dialMaxAngleJumpPerFrameDeg = 90f;
+
     [Header("Audio (Optional)")]
     [SerializeField] private string confirmSEKey = "click";
 
@@ -117,6 +134,7 @@ public class KanaRingController : MonoBehaviour
     private readonly List<KanaCandidateHitArea> candidateHitBuffer = new List<KanaCandidateHitArea>(5);
     private readonly List<KanaSubRingSectorCandidate> subSectorCandidateBuffer = new List<KanaSubRingSectorCandidate>(4);
     private readonly Dictionary<KISHand, Transform> liveCursorCache = new Dictionary<KISHand, Transform>();
+    private readonly List<Func<KISHand, Vector3, bool>> externalGrabBlockers = new List<Func<KISHand, Vector3, bool>>(2);
 
     private KanaInputState state = KanaInputState.Hidden;
     private KISHand effectiveInputHand = KISHand.Right;
@@ -161,6 +179,14 @@ public class KanaRingController : MonoBehaviour
     private bool subscribed;
     private string lastObservedCandidateId;
 
+    // Phase 3.0: 黒電話型ダイヤル実行状態
+    private KanaDialDragSession dialSession;
+    private double dialDragStartRealtime;
+    private float dialReturnStartAngleZ;
+    private float dialReturnTargetAngleZ;
+    private float dialReturnElapsed;
+    private bool dialReturnOpenSubRing;
+
     /// <summary>
     /// 評価基盤向けの観測イベント（未購読時は一切発火・確保しません）。
     /// 入力の成否には影響を与えません。
@@ -196,6 +222,13 @@ public class KanaRingController : MonoBehaviour
     public KanaSubRingHitResult CurrentSubRingHit => currentSubRingHit;
     public float SubRingCandidateHysteresis => subRingCandidateHysteresis;
     public float SubRingCancelOuterMargin => subRingCancelOuterMargin;
+    public float DialArrivalToleranceDeg => dialArrivalToleranceDeg;
+    public float DialArrivalHysteresisDeg => dialArrivalHysteresisDeg;
+    public float DialReturnDuration => dialReturnDuration;
+    public float DialCenterDeadRadius => dialCenterDeadRadius;
+    public float DialOuterCancelMargin => dialOuterCancelMargin;
+    public float DialMaxAngleJumpPerFrameDeg => dialMaxAngleJumpPerFrameDeg;
+    public bool IsDialMode => ringLayout != null && ringLayout.IsDialMode;
 
     /// <summary>
     /// 試行開始前・試行間のモード切替が安全に行える待機状態かを返します。
@@ -203,6 +236,33 @@ public class KanaRingController : MonoBehaviour
     public bool IsIdleForModeSwitch()
     {
         return CanChangeHandRolesNow();
+    }
+
+    /// <summary>
+    /// 評価UI等の前面オーバーレイがKIS入力を占有する間、背後の文字選択・リング回転を抑止するためのブロッカーを登録します。
+    /// 未登録時（通常入力時）は一切影響しません。
+    /// </summary>
+    public void RegisterExternalGrabBlocker(Func<KISHand, Vector3, bool> blocker)
+    {
+        if (blocker != null && !externalGrabBlockers.Contains(blocker))
+            externalGrabBlockers.Add(blocker);
+    }
+
+    public void UnregisterExternalGrabBlocker(Func<KISHand, Vector3, bool> blocker)
+    {
+        if (blocker != null)
+            externalGrabBlockers.Remove(blocker);
+    }
+
+    private bool IsBlockedByExternalUI(KISHand hand, Vector3 worldPosition)
+    {
+        for (int i = 0; i < externalGrabBlockers.Count; i++)
+        {
+            Func<KISHand, Vector3, bool> blocker = externalGrabBlockers[i];
+            if (blocker != null && blocker(hand, worldPosition))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -217,6 +277,14 @@ public class KanaRingController : MonoBehaviour
         }
 
         rotationLogic.StopImmediately();
+        dialSession.Reset();
+        dialReturnOpenSubRing = false;
+        if (IsDialMode)
+        {
+            rotationLogic.Reset(0f);
+            ringLayout?.ApplyRowRingRotation(0f);
+            ringLayout?.SetDialStopperVisualState(false, false);
+        }
         inputOperationGate.CancelOperation();
         rotationOperationGate.CancelOperation();
         ClearAllHoverTargets();
@@ -298,6 +366,9 @@ public class KanaRingController : MonoBehaviour
 
     private bool IsRotationAvailable()
     {
+        // Dialモード時は入力手のみがダイヤル回転を担当し、補助手の自由回転を無効化して競合を防ぐ
+        if (IsDialMode)
+            return false;
         return enableRingRotation && effectiveRotationHand != effectiveInputHand;
     }
 
@@ -382,7 +453,11 @@ public class KanaRingController : MonoBehaviour
             TransitionToReady();
         }
 
-        if (state == KanaInputState.RowGrabbed)
+        if (state == KanaInputState.DialReturning)
+        {
+            UpdateDialReturnAnimation();
+        }
+        else if (state == KanaInputState.RowGrabbed)
         {
             if (Time.time - grabStartTime >= Mathf.Max(0f, subRingExpandDelay))
             {
@@ -422,6 +497,12 @@ public class KanaRingController : MonoBehaviour
     {
         if (!IsKeyboardVisible())
             return;
+
+        if (IsBlockedByExternalUI(data.hand, data.position))
+        {
+            LogDiag($"Grab suppressed by external evaluation UI (hand={data.hand})");
+            return;
+        }
 
         // 1. 回転・補助担当手のGrab（補助キー優先、非該当なら既存リング回転）
         if (effectiveRotationHand != effectiveInputHand && data.hand == effectiveRotationHand)
@@ -589,10 +670,17 @@ public class KanaRingController : MonoBehaviour
             grabStartLocalPosition = ConvertHandWorldToSubRingParentLocal(cursorWorld);
             flickOriginLocalPosition = grabStartLocalPosition;
             grabStartTime = Time.time;
-            state = KanaInputState.RowGrabbed;
 
             ClearAllHoverTargets();
             SetActionKeysInteractable(false);
+
+            if (IsDialMode)
+            {
+                BeginDialDrag(target.Row, handLocal, opId);
+                return;
+            }
+
+            state = KanaInputState.RowGrabbed;
             RefreshRowKeyVisuals();
             RefreshActionKeyVisuals();
             EmitRowSelected(target.Row, opId);
@@ -722,7 +810,10 @@ public class KanaRingController : MonoBehaviour
                 {
                     EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, activeOperationId, selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty, "input_release_untracked");
                     LogDiag($"Op#{activeOperationId} Input Release cancelled: untracked (state={state})");
-                    CancelInputOperation();
+                    if (state == KanaInputState.DialDragging || state == KanaInputState.DialStopReached)
+                        BeginDialReturn(openSubRingAfterReturn: false);
+                    else
+                        CancelInputOperation();
                 }
                 return;
             }
@@ -746,6 +837,44 @@ public class KanaRingController : MonoBehaviour
                 rotationLogic.EndDrag();
                 LogDiag($"Op#{opId} RingRotating ended (owner={data.hand}, vel={rotationLogic.AngularVelocity:F1})");
                 TransitionToReady();
+                break;
+
+            case KanaInputState.DialDragging:
+                {
+                    string rowId = selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty;
+                    CancelOwnerGate(data.hand);
+                    EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, opId, rowId, "dial_released_before_stop");
+                    LogDiag($"Op#{opId} Dial cancelled (released before stopper, rot={dialSession.CurrentRotationDeg:F1}/{dialSession.RequiredRotationDeg:F1})");
+                    BeginDialReturn(openSubRingAfterReturn: false);
+                }
+                break;
+
+            case KanaInputState.DialStopReached:
+                {
+                    KanaRow? confirmedRow = selectedRow;
+                    string rowId = confirmedRow.HasValue ? confirmedRow.Value.ToString() : string.Empty;
+                    if (TryConsumeOwnerGate(data.hand, opId, data.isTracked) && confirmedRow.HasValue)
+                    {
+                        double dragSec = Math.Max(0.0, Time.realtimeSinceStartupAsDouble - dialDragStartRealtime);
+                        string detail = string.Format(
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            "required_deg={0:F2};actual_deg={1:F2};peak_deg={2:F2};drag_sec={3:F4}",
+                            dialSession.RequiredRotationDeg,
+                            dialSession.CurrentRotationDeg,
+                            dialSession.PeakRotationDeg,
+                            dragSec);
+                        EmitRowSelected(confirmedRow.Value, opId, detail);
+                        PlaySE(confirmSEKey);
+                        LogDiag($"Op#{opId} Dial row confirmed: row={confirmedRow.Value}, {detail}");
+                        // 同じReleaseで文字は確定せず、基準角復帰後にサブリングを展開する
+                        BeginDialReturn(openSubRingAfterReturn: true);
+                    }
+                    else
+                    {
+                        EmitSelectionRejected(KanaEvaluationHandRole.InputHand, opId, rowId, "dial_row_commit_gate_failed");
+                        BeginDialReturn(openSubRingAfterReturn: false);
+                    }
+                }
                 break;
 
             case KanaInputState.RowGrabbed:
@@ -953,7 +1082,10 @@ public class KanaRingController : MonoBehaviour
             {
                 EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, activeOperationId, selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty, "input_tracking_lost");
                 LogDiag($"Op#{activeOperationId} Input hand tracking lost during state={state}; cancelling");
-                CancelInputOperation();
+                if (state == KanaInputState.DialDragging || state == KanaInputState.DialStopReached)
+                    BeginDialReturn(openSubRingAfterReturn: false);
+                else
+                    CancelInputOperation();
             }
             else
             {
@@ -982,6 +1114,10 @@ public class KanaRingController : MonoBehaviour
             {
                 ClearInputHoverTarget();
             }
+        }
+        else if ((state == KanaInputState.DialDragging || state == KanaInputState.DialStopReached) && handState.isGrabbing)
+        {
+            UpdateDialDrag(inputLocal);
         }
         else if (state == KanaInputState.FlickSelecting && handState.isGrabbing)
         {
@@ -1099,9 +1235,14 @@ public class KanaRingController : MonoBehaviour
         SetSubRingVisible(false);
         ClearRuntimeSelections();
         ClearAllHoverTargets();
+        dialSession.Reset();
+        dialReturnOpenSubRing = false;
         rotationLogic.Reset(0f);
         if (ringLayout != null)
+        {
             ringLayout.ApplyRowRingRotation(0f);
+            ringLayout.SetDialStopperVisualState(false, false);
+        }
 
         inputHandGuard.Reset();
         rotationHandGuard.Reset();
@@ -1246,7 +1387,7 @@ public class KanaRingController : MonoBehaviour
                 halfSize));
         }
 
-        if (ringLayout.KeyShape == KanaKeyShape.Sector)
+        if (ringLayout.UsesSectorShape)
         {
             sectorHitBuffer.Clear();
             ringLayout.GetMainSectorRadii(out float mainInR, out float mainOutR);
@@ -1349,7 +1490,7 @@ public class KanaRingController : MonoBehaviour
         if (subParent == null)
             return KanaSubRingHitResult.None;
 
-        if (ringLayout.KeyShape == KanaKeyShape.Sector)
+        if (ringLayout.UsesSectorShape)
         {
             ringLayout.GetSubSectorRadii(out float centerR, out float subInR, out float subOutR);
             string centerChar = string.Empty;
@@ -1738,8 +1879,13 @@ public class KanaRingController : MonoBehaviour
 
     private string GetCurrentMethodId()
     {
-        if (ringLayout != null && ringLayout.KeyShape == KanaKeyShape.Sector)
-            return "sector";
+        if (ringLayout != null)
+        {
+            if (ringLayout.IsDialMode)
+                return "dial";
+            if (ringLayout.UsesSectorShape)
+                return "sector";
+        }
         return "circle";
     }
 
@@ -1779,7 +1925,7 @@ public class KanaRingController : MonoBehaviour
         });
     }
 
-    private void EmitRowSelected(KanaRow row, long opId)
+    private void EmitRowSelected(KanaRow row, long opId, string detail = null)
     {
         if (OnObservationEvent == null)
             return;
@@ -1797,9 +1943,228 @@ public class KanaRingController : MonoBehaviour
             TextChanged = false,
             HandRole = KanaEvaluationHandRole.InputHand,
             OperationId = opId,
-            Reason = "row_grabbed",
-            Detail = string.Empty
+            Reason = IsDialMode ? "dial_stop_confirmed" : "row_grabbed",
+            Detail = detail ?? string.Empty
         });
+    }
+
+    private void EmitMethodCustom(string targetId, long opId, string reason, string detail)
+    {
+        if (OnObservationEvent == null)
+            return;
+
+        OnObservationEvent.Invoke(new KanaInputMethodObservation
+        {
+            EventType = KanaInputEventType.MethodCustom,
+            MethodId = GetCurrentMethodId(),
+            TargetId = targetId ?? string.Empty,
+            Character = string.Empty,
+            EditKind = KanaTextEditKind.None,
+            BeforeText = string.Empty,
+            AfterText = string.Empty,
+            RemovedCharCount = 0,
+            TextChanged = false,
+            HandRole = KanaEvaluationHandRole.InputHand,
+            OperationId = opId,
+            Reason = reason ?? string.Empty,
+            Detail = detail ?? string.Empty
+        });
+    }
+
+    private void BeginDialDrag(KanaRow row, Vector2 handKeyboardLocal, long opId)
+    {
+        float rowLocalCw = ringLayout != null ? ringLayout.GetRowLocalClockwiseAngleDeg(row) : ((int)row * 36f);
+        float baseZ = rotationLogic.CurrentAngleDeg;
+        float stopperAngle = ringLayout != null ? ringLayout.DialStopperAngleDeg : 18f;
+        KanaDialDirection dir = ringLayout != null ? ringLayout.DialDirection : KanaDialDirection.Clockwise;
+        float outerLimit = (ringLayout != null ? (ringLayout.MainRingRadius + ringLayout.RowKeyDiameter * 0.5f) : 112f) + Mathf.Max(10f, dialOuterCancelMargin);
+
+        dialSession.Begin(
+            row,
+            rowLocalCw,
+            baseZ,
+            handKeyboardLocal,
+            GetMainRingCenterLocal(),
+            stopperAngle,
+            dir,
+            dialArrivalToleranceDeg,
+            dialArrivalHysteresisDeg,
+            dialCenterDeadRadius,
+            outerLimit,
+            dialMaxAngleJumpPerFrameDeg);
+
+        dialDragStartRealtime = Time.realtimeSinceStartupAsDouble;
+        dialReturnOpenSubRing = false;
+        state = KanaInputState.DialDragging;
+
+        ringLayout?.SetDialStopperVisualState(true, false);
+        RefreshRowKeyVisuals();
+        RefreshActionKeyVisuals();
+
+        string detail = string.Format(
+            System.Globalization.CultureInfo.InvariantCulture,
+            "required_deg={0:F2};stopper_deg={1:F2};dir={2}",
+            dialSession.RequiredRotationDeg,
+            stopperAngle,
+            dir);
+        EmitMethodCustom(row.ToString(), opId, "dial_drag_started", detail);
+        LogDiag($"Op#{opId} DialDragging started: row={row}, {detail}");
+    }
+
+    private void UpdateDialDrag(Vector2 handKeyboardLocal)
+    {
+        KanaDialUpdateStatus status = dialSession.UpdatePointer(
+            handKeyboardLocal,
+            GetMainRingCenterLocal(),
+            out bool reachedChanged);
+
+        if (status == KanaDialUpdateStatus.CancelledOutOfBounds)
+        {
+            string rowId = selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty;
+            if (activeOperationOwnerHand.HasValue)
+                CancelOwnerGate(activeOperationOwnerHand.Value);
+            EmitSelectionCancelled(KanaEvaluationHandRole.InputHand, activeOperationId, rowId, "dial_out_of_bounds");
+            LogDiag($"Op#{activeOperationId} Dial cancelled (out of bounds)");
+            BeginDialReturn(openSubRingAfterReturn: false);
+            return;
+        }
+
+        if (status == KanaDialUpdateStatus.IgnoredNearCenter || status == KanaDialUpdateStatus.IgnoredAbnormalJump)
+            return;
+
+        if (ringLayout != null)
+        {
+            ringLayout.ApplyRowRingRotation(dialSession.CurrentRingAngleZ);
+            ringLayout.SetDialStopperVisualState(true, dialSession.IsStopReached);
+        }
+
+        state = dialSession.IsStopReached ? KanaInputState.DialStopReached : KanaInputState.DialDragging;
+
+        if (reachedChanged)
+        {
+            string rowId = selectedRow.HasValue ? selectedRow.Value.ToString() : string.Empty;
+            string detail = string.Format(
+                System.Globalization.CultureInfo.InvariantCulture,
+                "required_deg={0:F2};actual_deg={1:F2}",
+                dialSession.RequiredRotationDeg,
+                dialSession.CurrentRotationDeg);
+            EmitMethodCustom(rowId, activeOperationId, dialSession.IsStopReached ? "dial_stop_reached" : "dial_stop_left", detail);
+            if (dialSession.IsStopReached)
+                PlaySE(scrollSEKey);
+            RefreshRowKeyVisuals();
+        }
+    }
+
+    private void BeginDialReturn(bool openSubRingAfterReturn)
+    {
+        dialReturnStartAngleZ = dialSession.IsActive ? dialSession.CurrentRingAngleZ : rotationLogic.CurrentAngleDeg;
+        dialReturnTargetAngleZ = dialSession.IsActive ? dialSession.BaseRingAngleZ : 0f;
+        dialReturnElapsed = 0f;
+        dialReturnOpenSubRing = openSubRingAfterReturn;
+        dialSession.Reset();
+
+        activeOperationId = 0;
+        activeOperationOwnerHand = null;
+        state = KanaInputState.DialReturning;
+        SetActionKeysInteractable(false);
+        ringLayout?.SetDialStopperVisualState(false, false);
+        RefreshRowKeyVisuals();
+
+        if (dialReturnDuration <= 0.001f)
+            CompleteDialReturn();
+    }
+
+    private void UpdateDialReturnAnimation()
+    {
+        float dur = Mathf.Max(0.001f, dialReturnDuration);
+        dialReturnElapsed += Time.deltaTime;
+        float t = Mathf.Clamp01(dialReturnElapsed / dur);
+        // EaseOutCubic で黒電話の自然なバネ復帰を表現
+        float eased = 1f - Mathf.Pow(1f - t, 3f);
+        float angleZ = dialReturnStartAngleZ + Mathf.DeltaAngle(dialReturnStartAngleZ, dialReturnTargetAngleZ) * eased;
+
+        if (ringLayout != null)
+            ringLayout.ApplyRowRingRotation(angleZ);
+
+        if (t >= 1f)
+            CompleteDialReturn();
+    }
+
+    private void CompleteDialReturn()
+    {
+        rotationLogic.Reset(dialReturnTargetAngleZ);
+        if (ringLayout != null)
+        {
+            ringLayout.ApplyRowRingRotation(dialReturnTargetAngleZ);
+            ringLayout.SetDialStopperVisualState(false, false);
+        }
+
+        bool shouldOpenSubRing = dialReturnOpenSubRing && selectedRow.HasValue;
+        dialReturnOpenSubRing = false;
+
+        if (shouldOpenSubRing)
+        {
+            ExpandSubRingForDialConfirmedRow();
+        }
+        else
+        {
+            TransitionToReady();
+        }
+    }
+
+    private void ExpandSubRingForDialConfirmedRow()
+    {
+        if (!selectedRow.HasValue)
+        {
+            TransitionToReady();
+            return;
+        }
+
+        ConfigureSubRingForRow(activeRowEntry);
+        Vector2 stopperSubAnchor = GetDialStopperAnchorInSubRingParentLocal();
+        Vector2 subRingCenter = ComputeClampedSubRingCenter(stopperSubAnchor);
+        flickOriginLocalPosition = subRingCenter;
+        subRingExpandHandLocalPosition = stopperSubAnchor;
+
+        if (ringLayout != null && ringLayout.SubRingContainer != null)
+        {
+            ringLayout.SubRingContainer.anchoredPosition = subRingCenter;
+            ringLayout.SubRingContainer.localRotation = Quaternion.identity;
+        }
+
+        // 復帰完了後、新規Grab/Releaseで段を選択する SubRingWaiting へ遷移（背後のメインリングは減光・操作不可）
+        TransitionToSubRingWaiting();
+        LogDiag($"Dial SubRing expanded at stopper anchor={subRingCenter} for row={selectedRow.Value}");
+    }
+
+    private Vector2 GetMainRingCenterLocal()
+    {
+        if (ringLayout != null && ringLayout.MainRingContainer != null &&
+            keyboardPresenter != null && keyboardPresenter.KeyboardRect != null)
+        {
+            Vector3 c = keyboardPresenter.KeyboardRect.InverseTransformPoint(ringLayout.MainRingContainer.position);
+            return new Vector2(c.x, c.y);
+        }
+        return Vector2.zero;
+    }
+
+    private Vector2 GetDialStopperAnchorInSubRingParentLocal()
+    {
+        if (ringLayout == null)
+            return Vector2.zero;
+
+        Vector2 stopperOnRing = ringLayout.GetDialStopperRingAnchorLocalPosition();
+        if (ringLayout.CenterControlsContainer != null && ringLayout.SubRingContainer != null)
+        {
+            RectTransform subParent = ringLayout.SubRingContainer.parent as RectTransform;
+            if (subParent != null)
+            {
+                Vector3 worldPos = ringLayout.CenterControlsContainer.TransformPoint(new Vector3(stopperOnRing.x, stopperOnRing.y, 0f));
+                Vector3 subLocal = subParent.InverseTransformPoint(worldPos);
+                return new Vector2(subLocal.x, subLocal.y);
+            }
+        }
+        return stopperOnRing;
     }
 
     private void NotifyCandidateChangedIfNeeded(KanaFlickDirection dir, string character, long opId, string reason)
@@ -2035,7 +2400,10 @@ public class KanaRingController : MonoBehaviour
     private void RefreshRowKeyVisuals()
     {
         bool isSubRingOpen = IsSubRingOpenState();
-        bool isRowGrabbed = state == KanaInputState.RowGrabbed;
+        bool isRowGrabbed = state == KanaInputState.RowGrabbed ||
+                            state == KanaInputState.DialDragging ||
+                            state == KanaInputState.DialStopReached;
+        bool isDialReturning = state == KanaInputState.DialReturning;
         bool inputLocked = !inputHandGuard.IsUnlocked;
 
         foreach (KeyValuePair<KanaRow, KanaRowTrigger> pair in rowTriggerMap)
@@ -2044,10 +2412,9 @@ public class KanaRingController : MonoBehaviour
             if (trigger == null)
                 continue;
 
-            // サブリング展開中は選択元の行キーも含め全10行を減光し、中央候補との重複表示を防ぐ。
-            // 展開前のRowGrabbed中のみ選択元の行キーを強調する。
+            // サブリング展開中・復帰中は全10行を減光し、操作中のみ選択行を強調する
             bool isActiveRow = isRowGrabbed && selectedRow.HasValue && pair.Key == selectedRow.Value;
-            bool isDimmed = isSubRingOpen || (isRowGrabbed && !isActiveRow) || inputLocked;
+            bool isDimmed = isSubRingOpen || isDialReturning || (isRowGrabbed && !isActiveRow) || inputLocked;
             bool isHovered = (state == KanaInputState.Ready || state == KanaInputState.AwaitRelease) &&
                              inputHoverTarget.Kind == KanaHitTargetKind.Row &&
                              inputHoverTarget.Row == pair.Key;

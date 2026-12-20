@@ -369,7 +369,9 @@ public struct KanaMethodSummaryStats
     public double TotalInputHandTravel;
     public double TotalAuxHandTravel;
 
-    public static List<KanaMethodSummaryStats> SummarizeByMethod(IReadOnlyList<KanaTrialResult> results)
+    public static List<KanaMethodSummaryStats> SummarizeByMethod(
+        IReadOnlyList<KanaTrialResult> results,
+        bool formalOnly = false)
     {
         List<KanaMethodSummaryStats> summaries = new List<KanaMethodSummaryStats>();
         if (results == null || results.Count == 0)
@@ -378,7 +380,13 @@ public struct KanaMethodSummaryStats
         List<string> methodOrder = new List<string>();
         for (int i = 0; i < results.Count; i++)
         {
-            string m = results[i]?.method_id ?? string.Empty;
+            KanaTrialResult item = results[i];
+            if (item == null)
+                continue;
+            if (formalOnly && !KanaEvaluationPresetIds.IsFormalEvaluationPreset(item.preset_id))
+                continue;
+
+            string m = item.method_id ?? string.Empty;
             if (!methodOrder.Contains(m))
                 methodOrder.Add(m);
         }
@@ -404,6 +412,8 @@ public struct KanaMethodSummaryStats
             {
                 KanaTrialResult r = results[i];
                 if (r == null || !string.Equals(r.method_id, method, StringComparison.Ordinal))
+                    continue;
+                if (formalOnly && !KanaEvaluationPresetIds.IsFormalEvaluationPreset(r.preset_id))
                     continue;
 
                 if (r.is_practice)

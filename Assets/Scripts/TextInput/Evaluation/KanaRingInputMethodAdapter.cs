@@ -11,8 +11,9 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
 {
     public const string MethodCircle = "circle";
     public const string MethodSector = "sector";
+    public const string MethodDial = "dial";
 
-    private static readonly string[] SupportedMethods = { MethodCircle, MethodSector };
+    private static readonly string[] SupportedMethods = { MethodCircle, MethodSector, MethodDial };
 
     [SerializeField] private KanaRingController ringController;
     [SerializeField] private KanaRingLayout ringLayout;
@@ -23,7 +24,16 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
     private string lastObservedMethodId;
 
     public string MethodId => ResolveMethodId();
-    public string DisplayName => MethodId == MethodSector ? "Sector (扇形)" : "Circle (円形)";
+    public string DisplayName
+    {
+        get
+        {
+            string id = MethodId;
+            if (id == MethodDial) return "Dial (黒電話ダイヤル)";
+            if (id == MethodSector) return "Sector (扇形)";
+            return "Circle (円形)";
+        }
+    }
     public IReadOnlyList<string> AvailableMethodIds => SupportedMethods;
     public bool CanSwitchMethodNow => ringController == null || ringController.IsIdleForModeSwitch();
 
@@ -70,6 +80,14 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
         if (!CanSwitchMethodNow)
             return false;
 
+        if (string.Equals(methodId, MethodDial, StringComparison.OrdinalIgnoreCase))
+        {
+            ringLayout.SetInputMethodMode(KanaInputMethodMode.Dial, ringController);
+            ringController?.ResetTransientStateForEvaluation();
+            lastObservedMethodId = ResolveMethodId();
+            return true;
+        }
+
         KanaKeyShape targetShape;
         if (string.Equals(methodId, MethodCircle, StringComparison.OrdinalIgnoreCase))
             targetShape = KanaKeyShape.Circle;
@@ -78,7 +96,9 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
         else
             return false;
 
+        ringLayout.SetInputMethodMode(KanaInputMethodMode.Standard, ringController);
         ringLayout.SetKeyShape(targetShape, ringController);
+        ringController?.ResetTransientStateForEvaluation();
         lastObservedMethodId = ResolveMethodId();
         return true;
     }
@@ -167,7 +187,10 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
         string rotHand = ringController != null ? ringController.EffectiveRotationHand.ToString() : "Unknown";
         string editRole = ringController != null ? ringController.EditHandRole.ToString() : "Unknown";
         string editSide = ringLayout != null ? ringLayout.EditPanelSide.ToString() : "Unknown";
-        return $"{shape}|{inHand}|{rotHand}|{editRole}|{editSide}";
+        string dialDir = ringLayout != null ? ringLayout.DialDirection.ToString() : "Clockwise";
+        float stopperDeg = ringLayout != null ? ringLayout.DialStopperAngleDeg : 18f;
+        float dialTol = ringController != null ? ringController.DialArrivalToleranceDeg : 3f;
+        return $"{shape}|{inHand}|{rotHand}|{editRole}|{editSide}|{dialDir}|{stopperDeg:F1}|{dialTol:F1}";
     }
 
     public KanaInputMethodMetadata CaptureMetadata()
@@ -207,14 +230,28 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
             enable_ring_rotation = ringController != null && ringController.EnableRingRotation,
             use_live_cursor_transform = ringController != null && ringController.UseLiveCursorTransform,
             coordinate_system = "KeyboardRect Local (World Space Canvas local units, non-metric)",
-            sampling_method = "Per-frame KISManager.OnHandStateUpdated smoothed cursor position"
+            sampling_method = "Per-frame KISManager.OnHandStateUpdated smoothed cursor position",
+            dial_direction = ringLayout != null ? ringLayout.DialDirection.ToString() : KanaDialDirection.Clockwise.ToString(),
+            dial_stopper_angle_deg = ringLayout != null ? ringLayout.DialStopperAngleDeg : 18f,
+            dial_arrival_tolerance_deg = ringController != null ? ringController.DialArrivalToleranceDeg : 3f,
+            dial_arrival_hysteresis_deg = ringController != null ? ringController.DialArrivalHysteresisDeg : 5f,
+            dial_return_duration_sec = ringController != null ? ringController.DialReturnDuration : 0.2f,
+            dial_center_dead_radius = ringController != null ? ringController.DialCenterDeadRadius : 24f,
+            dial_outer_cancel_margin = ringController != null ? ringController.DialOuterCancelMargin : 65f,
+            dial_max_angle_jump_deg = ringController != null ? ringController.DialMaxAngleJumpPerFrameDeg : 90f,
+            dial_subring_anchor_policy = "FixedStopperRingAnchor (clamped to visible bounds)"
         };
     }
 
     private string ResolveMethodId()
     {
-        if (ringLayout != null && ringLayout.KeyShape == KanaKeyShape.Sector)
-            return MethodSector;
+        if (ringLayout != null)
+        {
+            if (ringLayout.IsDialMode)
+                return MethodDial;
+            if (ringLayout.UsesSectorShape)
+                return MethodSector;
+        }
         return MethodCircle;
     }
 

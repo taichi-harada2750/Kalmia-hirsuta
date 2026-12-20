@@ -263,6 +263,15 @@ public static class KanaKeyboardSceneSetupEditor
         if (view == null)
             view = Undo.AddComponent<KanaTextInputEvaluationView>(hostObj);
 
+        KanaEvaluationKISInputAdapter kisInputAdapter = hostObj.GetComponent<KanaEvaluationKISInputAdapter>();
+        if (kisInputAdapter == null)
+            kisInputAdapter = Undo.AddComponent<KanaEvaluationKISInputAdapter>(hostObj);
+
+        SerializedObject kisInputSo = new SerializedObject(kisInputAdapter);
+        kisInputSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        kisInputSo.FindProperty("ringController").objectReferenceValue = controller;
+        kisInputSo.ApplyModifiedProperties();
+
         Canvas targetCanvas = presenter.KeyboardRect != null
             ? presenter.KeyboardRect.GetComponentInParent<Canvas>()
             : Object.FindObjectOfType<Canvas>(true);
@@ -270,6 +279,7 @@ public static class KanaKeyboardSceneSetupEditor
         SerializedObject viewSo = new SerializedObject(view);
         viewSo.FindProperty("controller").objectReferenceValue = evalController;
         viewSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        viewSo.FindProperty("kisInputAdapter").objectReferenceValue = kisInputAdapter;
         viewSo.FindProperty("targetCanvas").objectReferenceValue = targetCanvas;
         viewSo.ApplyModifiedProperties();
 

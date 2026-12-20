@@ -10,7 +10,8 @@ public enum KanaEvaluationMode
 {
     Practice = 0,
     Sentence = 1,
-    RandomString = 2
+    RandomString = 2,
+    ShortWord = 3
 }
 
 /// <summary>
@@ -213,6 +214,34 @@ public struct KanaTrialMetrics
 }
 
 /// <summary>
+/// 評価セッションのプリセット定義です（Phase 2.12.2）。
+/// 実演・簡易評価を正式評価（standard_eval）と区別して保存・集計します。
+/// </summary>
+public static class KanaEvaluationPresetIds
+{
+    public const string QuickDemo = "quick_demo";
+    public const string SimpleEval = "simple_eval";
+    public const string StandardEval = "standard_eval";
+    public const string Custom = "custom";
+
+    public static bool IsFormalEvaluationPreset(string presetId)
+    {
+        return string.Equals(presetId, StandardEval, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string GetDisplayName(string presetId)
+    {
+        if (string.Equals(presetId, QuickDemo, StringComparison.OrdinalIgnoreCase))
+            return "クイック実演";
+        if (string.Equals(presetId, SimpleEval, StringComparison.OrdinalIgnoreCase))
+            return "簡易評価";
+        if (string.Equals(presetId, StandardEval, StringComparison.OrdinalIgnoreCase))
+            return "標準評価";
+        return "カスタム";
+    }
+}
+
+/// <summary>
 /// 1試行分の結果（trials.csv の1行に対応）です。
 /// </summary>
 [Serializable]
@@ -220,6 +249,7 @@ public class KanaTrialResult
 {
     public string trial_id;
     public int trial_order;
+    public string preset_id = KanaEvaluationPresetIds.StandardEval;
     public string method_id;
     public bool is_practice;
     public string task_id;
@@ -238,6 +268,13 @@ public class KanaTrialResult
     /// 本番集計の対象かどうか（練習・中止・無効を除外）。
     /// </summary>
     public bool IsIncludedInProductionSummary => !is_practice && outcome == KanaTrialOutcome.Completed;
+
+    /// <summary>
+    /// 正式評価（standard_eval）かつ本番完了試行かどうか。
+    /// 実演（quick_demo）・簡易評価（simple_eval）との混同を防止します。
+    /// </summary>
+    public bool IsFormalProductionTrial =>
+        IsIncludedInProductionSummary && KanaEvaluationPresetIds.IsFormalEvaluationPreset(preset_id);
 }
 
 /// <summary>
@@ -273,6 +310,16 @@ public class KanaInputMethodMetadata
     public bool use_live_cursor_transform;
     public string coordinate_system;
     public string sampling_method;
+    // Phase 3.0: Dial固有設定
+    public string dial_direction;
+    public float dial_stopper_angle_deg;
+    public float dial_arrival_tolerance_deg;
+    public float dial_arrival_hysteresis_deg;
+    public float dial_return_duration_sec;
+    public float dial_center_dead_radius;
+    public float dial_outer_cancel_margin;
+    public float dial_max_angle_jump_deg;
+    public string dial_subring_anchor_policy;
 }
 
 /// <summary>
@@ -283,9 +330,11 @@ public class KanaEvaluationSessionConfig
 {
     public string participant_id = "P001";
     public string session_id = string.Empty;
+    public string preset_id = KanaEvaluationPresetIds.StandardEval;
     public string task_set_id = "basic_hiragana_v1";
     public string[] method_order = { "circle", "sector" };
     public int practice_sentence_count = 2;
+    public int production_short_word_count = 0;
     public int production_sentence_count = 2;
     public int production_random_count = 2;
     public int random_string_length = 6;

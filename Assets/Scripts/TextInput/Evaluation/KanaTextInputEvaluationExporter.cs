@@ -16,6 +16,7 @@ public class KanaTextInputEvaluationExporter
     {
         "trial_id",
         "trial_order",
+        "preset_id",
         "method_id",
         "is_practice",
         "task_id",
@@ -289,6 +290,7 @@ public class KanaTextInputEvaluationExporter
         {
             EscapeCsv(trial.trial_id),
             trial.trial_order.ToString(CultureInfo.InvariantCulture),
+            EscapeCsv(trial.preset_id),
             EscapeCsv(trial.method_id),
             trial.is_practice ? "true" : "false",
             EscapeCsv(trial.task_id),
@@ -372,6 +374,8 @@ public class KanaTextInputEvaluationExporter
         sb.AppendLine($"    \"app_version\": \"{EscapeJson(appVersion)}\",");
         sb.AppendLine($"    \"platform\": \"{EscapeJson(platform)}\"");
         sb.AppendLine("  },");
+        sb.AppendLine($"  \"preset_id\": \"{EscapeJson(config.preset_id)}\",");
+        sb.AppendLine($"  \"is_formal_evaluation\": {(KanaEvaluationPresetIds.IsFormalEvaluationPreset(config.preset_id) ? "true" : "false")},");
         sb.AppendLine($"  \"task_set_id\": \"{EscapeJson(config.task_set_id)}\",");
         sb.Append("  \"method_order\": [");
         if (config.method_order != null)
@@ -385,6 +389,7 @@ public class KanaTextInputEvaluationExporter
         sb.AppendLine("],");
         sb.AppendLine("  \"session_parameters\": {");
         sb.AppendLine($"    \"practice_sentence_count\": {config.practice_sentence_count.ToString(CultureInfo.InvariantCulture)},");
+        sb.AppendLine($"    \"production_short_word_count\": {config.production_short_word_count.ToString(CultureInfo.InvariantCulture)},");
         sb.AppendLine($"    \"production_sentence_count\": {config.production_sentence_count.ToString(CultureInfo.InvariantCulture)},");
         sb.AppendLine($"    \"production_random_count\": {config.production_random_count.ToString(CultureInfo.InvariantCulture)},");
         sb.AppendLine($"    \"random_string_length\": {config.random_string_length.ToString(CultureInfo.InvariantCulture)},");
@@ -421,6 +426,17 @@ public class KanaTextInputEvaluationExporter
         sb.AppendLine($"    \"use_live_cursor_transform\": {(metadata.use_live_cursor_transform ? "true" : "false")},");
         sb.AppendLine($"    \"coordinate_system\": \"{EscapeJson(metadata.coordinate_system)}\",");
         sb.AppendLine($"    \"sampling_method\": \"{EscapeJson(metadata.sampling_method)}\"");
+        sb.AppendLine("  },");
+        sb.AppendLine("  \"dial_settings\": {");
+        sb.AppendLine($"    \"direction\": \"{EscapeJson(metadata.dial_direction)}\",");
+        sb.AppendLine($"    \"stopper_angle_deg\": {FormatDouble(metadata.dial_stopper_angle_deg)},");
+        sb.AppendLine($"    \"arrival_tolerance_deg\": {FormatDouble(metadata.dial_arrival_tolerance_deg)},");
+        sb.AppendLine($"    \"arrival_hysteresis_deg\": {FormatDouble(metadata.dial_arrival_hysteresis_deg)},");
+        sb.AppendLine($"    \"return_duration_sec\": {FormatDouble(metadata.dial_return_duration_sec)},");
+        sb.AppendLine($"    \"center_dead_radius\": {FormatDouble(metadata.dial_center_dead_radius)},");
+        sb.AppendLine($"    \"outer_cancel_margin\": {FormatDouble(metadata.dial_outer_cancel_margin)},");
+        sb.AppendLine($"    \"max_angle_jump_deg\": {FormatDouble(metadata.dial_max_angle_jump_deg)},");
+        sb.AppendLine($"    \"subring_anchor_policy\": \"{EscapeJson(metadata.dial_subring_anchor_policy)}\"");
         sb.AppendLine("  },");
         sb.AppendLine("  \"metrics_definition\": {");
         sb.AppendLine("    \"normalization\": \"Unicode NFC text elements\",");

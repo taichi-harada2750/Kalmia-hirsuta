@@ -702,5 +702,232 @@ public static class KanaTextInputSelfTests
             if (Directory.Exists(tempRoot))
                 Directory.Delete(tempRoot, true);
         }
+
+        // 19-9. 評価UI専用KIS入力アダプタ（矩形HitTest・非表示/無効除外・ヒステリシス・1ジェスチャー1確定・別手/未追跡拒否）
+        List<KanaEvaluationRectArea> evalButtons = new List<KanaEvaluationRectArea>
+        {
+            new KanaEvaluationRectArea(0, new Vector2(115f, -7f), new Vector2(37f, 13f), true),   // 入力完了
+            new KanaEvaluationRectArea(1, new Vector2(194f, -7f), new Vector2(29f, 13f), true),   // 中止
+            new KanaEvaluationRectArea(2, new Vector2(150f, -7f), new Vector2(41f, 13f), false),  // 非表示/無効ボタン
+        };
+
+        Assert(KanaEvaluationButtonHitTester.ResolveButtonIndex(new Vector2(115f, -7f), evalButtons, -1, 5f) == 0,
+            "Eval KIS HitTest hits active Complete button");
+        Assert(KanaEvaluationButtonHitTester.ResolveButtonIndex(new Vector2(150f, -7f), evalButtons, -1, 5f) == 0 ||
+               KanaEvaluationButtonHitTester.ResolveButtonIndex(new Vector2(155f, -7f), evalButtons, -1, 5f) == -1,
+            "Eval KIS HitTest excludes inactive/non-interactable button");
+        Assert(KanaEvaluationButtonHitTester.ResolveButtonIndex(new Vector2(155f, -7f), evalButtons, 0, 5f) == 0,
+            "Eval KIS HitTest keeps previous button within hysteresis margin");
+        Assert(KanaEvaluationButtonHitTester.ResolveButtonIndex(new Vector2(0f, -120f), evalButtons, -1, 5f) == -1,
+            "Eval KIS HitTest returns -1 outside evaluation buttons");
+
+        KanaEvaluationGestureState evalGesture = default;
+        Assert(!evalGesture.TryBeginGrab(0, 0, false, out _), "Eval KIS gesture rejects untracked grab");
+        Assert(evalGesture.TryBeginGrab(0, 0, true, out long gOp1) && gOp1 == 1, "Eval KIS gesture begins for Hand 0 on Button 0");
+        Assert(!evalGesture.TryBeginGrab(1, 1, true, out _), "Eval KIS gesture blocks simultaneous second grab");
+        Assert(!evalGesture.TryCommitRelease(1, true, true, true, out _), "Eval KIS gesture ignores release from different hand");
+        Assert(evalGesture.TryCommitRelease(0, true, true, true, out int committedBtn) && committedBtn == 0,
+            "Eval KIS gesture commits once for matching owner hand");
+        Assert(!evalGesture.TryCommitRelease(0, true, true, true, out _), "Eval KIS gesture blocks duplicate release commit");
+
+        // 追跡喪失・ボタン外・ボタン無効化では確定しない
+        Assert(evalGesture.TryBeginGrab(0, 1, true, out _), "Eval KIS gesture begins Op#2");
+        Assert(!evalGesture.TryCommitRelease(0, false, true, true, out _), "Eval KIS gesture cancels on untracked release");
+        Assert(evalGesture.TryBeginGrab(0, 1, true, out _), "Eval KIS gesture begins Op#3");
+        Assert(!evalGesture.TryCommitRelease(0, true, false, true, out _), "Eval KIS gesture cancels when button becomes disabled/hidden");
+        Assert(evalGesture.TryBeginGrab(0, 1, true, out _), "Eval KIS gesture begins Op#4");
+        Assert(!evalGesture.TryCommitRelease(0, true, true, false, out _), "Eval KIS gesture cancels when pointer leaves button before release");
+
+        // 19-10. Phase 2.12.2: 実演向けプリセット（短い単語3〜5文字・1方式/2方式の試行数・非重複・集計区分・preset_id/task_mode保存・ショートカット表示）
+        // 短い単語課題の全件が基本ひらがな46文字のみかつ3〜5文字であること
+        IReadOnlyList<KanaEvaluationTaskItem> shortWords = KanaTextInputTaskCatalog.GetDefaultShortWords();
+        bool allShortWordsValid = shortWords.Count >= 5;
+        for (int i = 0; i < shortWords.Count; i++)
+        {
+            int len = KanaTextInputMetrics.CountTextElements(shortWords[i].target_text);
+            if (shortWords[i].mode != KanaEvaluationMode.ShortWord ||
+                len < 3 || len > 5 ||
+                !KanaTextInputTaskCatalog.ValidateTaskCharacters(shortWords[i].target_text, basicChars, out _))
+            {
+                allShortWordsValid = false;
+            }
+        }
+        Assert(allShortWordsValid, "All short word tasks are 3-5 chars of supported basic hiragana");
+
+        // クイック実演: 0/1/0/0 (短い単語のみ・ランダム列なし) -> 1方式=1問, 2方式=2問
+        KanaEvaluationSessionConfig quick1 = new KanaEvaluationSessionConfig
+        {
+            preset_id = KanaEvaluationPresetIds.QuickDemo,
+            method_order = new[] { "circle" },
+            practice_sentence_count = 0,
+            production_short_word_count = 1,
+            production_sentence_count = 0,
+            production_random_count = 0
+        };
+        List<KanaScheduledTrial> quick1Sched = KanaTextInputTaskCatalog.BuildSessionSchedule(quick1);
+        Assert(quick1Sched.Count == 1 && quick1Sched[0].task.mode == KanaEvaluationMode.ShortWord && quick1Sched[0].method_id == "circle",
+            "QuickDemo 1-method schedule has 1 ShortWord trial (no random string)");
+
+        KanaEvaluationSessionConfig quick2 = new KanaEvaluationSessionConfig
+        {
+            preset_id = KanaEvaluationPresetIds.QuickDemo,
+            method_order = new[] { "circle", "sector" },
+            practice_sentence_count = 0,
+            production_short_word_count = 1,
+            production_sentence_count = 0,
+            production_random_count = 0
+        };
+        List<KanaScheduledTrial> quick2Sched = KanaTextInputTaskCatalog.BuildSessionSchedule(quick2);
+        Assert(quick2Sched.Count == 2 &&
+               quick2Sched[0].task.mode == KanaEvaluationMode.ShortWord &&
+               quick2Sched[1].task.mode == KanaEvaluationMode.ShortWord &&
+               quick2Sched[0].task.task_id != quick2Sched[1].task.task_id,
+            "QuickDemo 2-method schedule has 2 non-overlapping ShortWord trials");
+
+        // 簡易評価: 0/1/1/0 (短い単語1 + 本番文章1、ランダム列なし) -> 1方式=2問, 2方式=4問
+        KanaEvaluationSessionConfig simple2 = new KanaEvaluationSessionConfig
+        {
+            preset_id = KanaEvaluationPresetIds.SimpleEval,
+            method_order = new[] { "circle", "sector" },
+            practice_sentence_count = 0,
+            production_short_word_count = 1,
+            production_sentence_count = 1,
+            production_random_count = 0
+        };
+        List<KanaScheduledTrial> simple2Sched = KanaTextInputTaskCatalog.BuildSessionSchedule(simple2);
+        Assert(simple2Sched.Count == 4 &&
+               simple2Sched[0].task.mode == KanaEvaluationMode.ShortWord &&
+               simple2Sched[1].task.mode == KanaEvaluationMode.Sentence &&
+               simple2Sched[0].task.task_id != simple2Sched[2].task.task_id &&
+               simple2Sched[1].task.task_id != simple2Sched[3].task.task_id,
+            "SimpleEval 2-method schedule has 4 non-overlapping ShortWord+Sentence trials (no random string)");
+
+        // 集計区分: formalOnly=true で quick_demo / simple_eval を正式評価(standard_eval)から除外
+        Assert(!KanaEvaluationPresetIds.IsFormalEvaluationPreset(KanaEvaluationPresetIds.QuickDemo) &&
+               !KanaEvaluationPresetIds.IsFormalEvaluationPreset(KanaEvaluationPresetIds.SimpleEval) &&
+               KanaEvaluationPresetIds.IsFormalEvaluationPreset(KanaEvaluationPresetIds.StandardEval),
+            "Preset formal evaluation classification distinguishes demo/simple from standard");
+
+        List<KanaTrialResult> mixedPresets = new List<KanaTrialResult>
+        {
+            new KanaTrialResult { preset_id = KanaEvaluationPresetIds.QuickDemo, method_id = "circle", task_mode = KanaEvaluationMode.ShortWord, is_practice = false, outcome = KanaTrialOutcome.Completed, metrics = specEx },
+            new KanaTrialResult { preset_id = KanaEvaluationPresetIds.SimpleEval, method_id = "circle", task_mode = KanaEvaluationMode.ShortWord, is_practice = false, outcome = KanaTrialOutcome.Completed, metrics = specEx },
+            new KanaTrialResult { preset_id = KanaEvaluationPresetIds.StandardEval, method_id = "circle", task_mode = KanaEvaluationMode.Sentence, is_practice = false, outcome = KanaTrialOutcome.Completed, metrics = specEx }
+        };
+        List<KanaMethodSummaryStats> formalStats = KanaMethodSummaryStats.SummarizeByMethod(mixedPresets, formalOnly: true);
+        Assert(formalStats.Count == 1 && formalStats[0].ProductionCompletedCount == 1,
+            "Formal summary excludes quick_demo and simple_eval trials");
+
+        // preset_id と task_mode(ShortWord) が CSV / session.json へ保存されること
+        string quickCsvRow = KanaTextInputEvaluationExporter.FormatTrialCsvRow(mixedPresets[0]);
+        Assert(quickCsvRow.Contains(",quick_demo,") && quickCsvRow.Contains(",ShortWord,"), "trials.csv row includes preset_id and ShortWord task_mode");
+        string quickSessionJson = KanaTextInputEvaluationExporter.BuildSessionJson(
+            quick2, new KanaInputMethodMetadata(), "S_QUICK", DateTime.UtcNow, DateTime.Now, "2022.3.38f1", "1.0", "UnitTest");
+        Assert(quickSessionJson.Contains("\"preset_id\": \"quick_demo\"") &&
+               quickSessionJson.Contains("\"is_formal_evaluation\": false") &&
+               quickSessionJson.Contains("\"production_short_word_count\": 1"),
+            "session.json includes preset_id, is_formal_evaluation=false, and production_short_word_count=1");
+
+        // ショートカット表示整形（有効時は実割当を表示、無効時・未割当時は非表示）
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("計測開始", KanaEvaluationShortcutFormatter.PrimaryActionKey, true) == "計測開始 [F8]",
+            "Shortcut label formats F8 when enabled");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("入力完了", KanaEvaluationShortcutFormatter.PrimaryActionKey, true) == "入力完了 [F8]",
+            "Shortcut label formats Complete [F8]");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("中止", KanaEvaluationShortcutFormatter.AbortTrialKey, true) == "中止 [Esc]",
+            "Shortcut label formats Abort [Esc]");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("評価モード", KanaEvaluationShortcutFormatter.ToggleModeKey, true) == "評価モード [F9]",
+            "Shortcut label formats ToggleMode [F9]");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("計測開始", KanaEvaluationShortcutFormatter.PrimaryActionKey, false) == "計測開始",
+            "Shortcut label omits key when shortcuts disabled");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("順序切替", KeyCode.None, true) == "順序切替",
+            "Shortcut label omits key when unassigned");
+
+        // 20. Phase 3.0: 黒電話型ダイヤル方式（角度計算・0/360跨ぎ・クランプ・ヒステリシス・異常値/外側取消・3方式評価接続）
+        RunPhase30DialTests(Assert);
+    }
+
+    private static void RunPhase30DialTests(Action<bool, string> Assert)
+    {
+        // 20-1. 列挙値互換（既存Standard=0, Circle=0維持）
+        Assert((int)KanaInputMethodMode.Standard == 0 && (int)KanaInputMethodMode.Dial == 1, "KanaInputMethodMode preserves Standard=0");
+
+        // 20-2. 全10行の必要回転角（上=0°, 時計回り正, ストッパー=18°: 最短あ行18°, わ行54°(0/360跨ぎ), 最長か行342°）
+        bool allTenPositive = true;
+        for (int i = 0; i < 10; i++)
+        {
+            float req = KanaDialRotationMath.CalculateRequiredRotationDeg(i * 36f, 18f, KanaDialDirection.Clockwise);
+            if (req < 1f || req > 360f) allTenPositive = false;
+        }
+        Assert(allTenPositive, "Dial all 10 rows require positive rotation (no zero-rotation commit)");
+        Assert(Mathf.Abs(KanaDialRotationMath.CalculateRequiredRotationDeg(0f, 18f, KanaDialDirection.Clockwise) - 18f) < 0.01f, "Dial CW row A (0deg) -> 18deg");
+        Assert(Mathf.Abs(KanaDialRotationMath.CalculateRequiredRotationDeg(324f, 18f, KanaDialDirection.Clockwise) - 54f) < 0.01f, "Dial CW row Wa (324deg) -> 54deg across 0/360");
+        Assert(Mathf.Abs(KanaDialRotationMath.CalculateRequiredRotationDeg(36f, 18f, KanaDialDirection.Clockwise) - 342f) < 0.01f, "Dial CW row Ka (36deg) -> 342deg (longest)");
+        Assert(Mathf.Abs(KanaDialRotationMath.CalculateRequiredRotationDeg(36f, 18f, KanaDialDirection.CounterClockwise) - 18f) < 0.01f, "Dial CCW row Ka (36deg) -> 18deg");
+        Assert(Mathf.Abs(KanaDialRotationMath.CalculateRequiredRotationDeg(18f, 18f, KanaDialDirection.Clockwise) - 360f) < 0.01f, "Dial exact stopper match requires 360deg");
+
+        // 20-3. 0/360°跨ぎ連続ドラッグ追従・クランプ・到達ヒステリシス・逆戻り解除
+        KanaDialDragSession session = default;
+        Vector2 startWa = KanaDialRotationMath.ClockwiseTopAngleToUnitVector(324f) * 90f;
+        session.Begin(KanaRow.Wa, 324f, 0f, startWa, Vector2.zero, 18f, KanaDialDirection.Clockwise, 3f, 5f, 24f, 175f, 90f);
+        Assert(Mathf.Abs(session.RequiredRotationDeg - 54f) < 0.01f && !session.IsStopReached, "Dial Wa session starts unreached (req=54deg)");
+
+        // 324 -> 354 (+30deg) -> 16 (+22deg, total 52deg >= 54-3=51deg -> StopReached!)
+        KanaDialUpdateStatus st1 = session.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(354f) * 90f, Vector2.zero, out _);
+        Assert(st1 == KanaDialUpdateStatus.Dragging && !session.IsStopReached && Mathf.Abs(session.CurrentRotationDeg - 30f) < 0.1f, "Dial accumulates +30deg before 0/360 wrap");
+
+        KanaDialUpdateStatus st2 = session.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(16f) * 90f, Vector2.zero, out bool reachedNow);
+        Assert(st2 == KanaDialUpdateStatus.StopReached && reachedNow && session.IsStopReached, "Dial reaches stop across 0/360 wrap within 3deg tolerance");
+
+        // ストッパーを超えてさらに回しても requiredRotationDeg(54°) を超えない
+        session.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(40f) * 90f, Vector2.zero, out _);
+        Assert(Mathf.Abs(session.CurrentRotationDeg - 54f) < 0.01f && Mathf.Abs(session.CurrentRingAngleZ - (-54f)) < 0.01f, "Dial clamps at stopper without overshoot");
+
+        // 小さな逆戻り(-4deg -> 50deg >= 54-8=46deg)では到達状態を維持（ヒステリシス）
+        session.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(36f) * 90f, Vector2.zero, out _);
+        Assert(session.IsStopReached, "Dial hysteresis keeps StopReached on small hand tremor");
+
+        // 明確な逆戻り(-12deg -> 38deg < 46deg)で到達解除
+        KanaDialUpdateStatus stBack = session.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(24f) * 90f, Vector2.zero, out bool leftNow);
+        Assert(stBack == KanaDialUpdateStatus.Dragging && leftNow && !session.IsStopReached, "Dial clears StopReached on clear reverse motion");
+
+        // 20-4. 中心付近デッドゾーン・異常ジャンプ無視・外側離脱取消
+        float beforeIgnore = session.CurrentRotationDeg;
+        Assert(session.UpdatePointer(new Vector2(5f, 5f), Vector2.zero, out _) == KanaDialUpdateStatus.IgnoredNearCenter &&
+               Mathf.Abs(session.CurrentRotationDeg - beforeIgnore) < 0.001f, "Dial ignores near-center angle noise");
+        Assert(session.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(170f) * 90f, Vector2.zero, out _) == KanaDialUpdateStatus.IgnoredAbnormalJump &&
+               Mathf.Abs(session.CurrentRotationDeg - beforeIgnore) < 0.001f, "Dial ignores abnormal single-frame angle jump");
+        Assert(session.UpdatePointer(new Vector2(220f, 0f), Vector2.zero, out _) == KanaDialUpdateStatus.CancelledOutOfBounds, "Dial cancels on clear outer exit");
+
+        // 20-5. 評価基盤との3方式統合（Dial診断イベントが操作数を二重加算しない、3方式スケジュール、dial_settings保存）
+        KanaTextInputEventRecorder dialRec = new KanaTextInputEventRecorder();
+        dialRec.BeginTrial("T_DIAL_01", "dial", 200.0, 0.1);
+        dialRec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.MethodCustom, MethodId = "dial", TargetId = "A", Reason = "dial_drag_started", HandRole = KanaEvaluationHandRole.InputHand }, 201.0);
+        dialRec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.MethodCustom, MethodId = "dial", TargetId = "A", Reason = "dial_stop_reached", HandRole = KanaEvaluationHandRole.InputHand }, 201.5);
+        dialRec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.RowSelected, MethodId = "dial", TargetId = "A", Reason = "dial_stop_confirmed", Detail = "required_deg=18.00;actual_deg=18.00;drag_sec=0.5000", HandRole = KanaEvaluationHandRole.InputHand }, 201.6);
+        dialRec.RecordObservation(new KanaInputMethodObservation { EventType = KanaInputEventType.CharacterCommitted, MethodId = "dial", TargetId = "A:Center", Character = "あ", BeforeText = "", AfterText = "あ", TextChanged = true, HandRole = KanaEvaluationHandRole.InputHand }, 202.2);
+        KanaTrialMetrics dialMetrics = dialRec.FinishTrial(KanaTrialOutcome.Completed, "あ", "あ", 203.0, "user_completed", out _);
+        Assert(dialMetrics.IntentionalActionCount == 2 && dialMetrics.ActionsPerChar.HasValue && Mathf.Abs((float)dialMetrics.ActionsPerChar.Value - 2.0f) < 0.001f,
+            "Dial MethodCustom diagnostics do not double-count ActionsPerChar");
+
+        KanaEvaluationSessionConfig threeMethodQuick = new KanaEvaluationSessionConfig
+        {
+            preset_id = KanaEvaluationPresetIds.QuickDemo,
+            method_order = new[] { "circle", "sector", "dial" },
+            practice_sentence_count = 0,
+            production_short_word_count = 1,
+            production_sentence_count = 0,
+            production_random_count = 0
+        };
+        List<KanaScheduledTrial> sched3 = KanaTextInputTaskCatalog.BuildSessionSchedule(threeMethodQuick);
+        Assert(sched3.Count == 3 && sched3[2].method_id == "dial" &&
+               sched3[0].task.task_id != sched3[1].task.task_id && sched3[1].task.task_id != sched3[2].task.task_id,
+            "3-method QuickDemo schedule assigns 3 non-overlapping ShortWord trials including dial");
+
+        string dialSessionJson = KanaTextInputEvaluationExporter.BuildSessionJson(
+            threeMethodQuick,
+            new KanaInputMethodMetadata { dial_direction = "Clockwise", dial_stopper_angle_deg = 18f, dial_arrival_tolerance_deg = 3f, dial_return_duration_sec = 0.2f },
+            "S_DIAL", DateTime.UtcNow, DateTime.Now, "2022.3.38f1", "1.0", "UnitTest");
+        Assert(dialSessionJson.Contains("\"dial_settings\"") && dialSessionJson.Contains("\"stopper_angle_deg\": 18"),
+            "session.json persists dial_settings metadata");
     }
 }

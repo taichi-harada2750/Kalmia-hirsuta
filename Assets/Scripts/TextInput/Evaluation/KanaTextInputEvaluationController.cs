@@ -33,12 +33,15 @@ public class KanaTextInputEvaluationController : MonoBehaviour
 
     [Header("Session Defaults")]
     [SerializeField] private string participantId = "P001";
+    [SerializeField] private string presetId = KanaEvaluationPresetIds.StandardEval;
     [SerializeField] private string taskSetId = KanaTextInputTaskCatalog.DefaultBasicSetId;
     [SerializeField] private string[] methodOrder = { "circle", "sector" };
     [SerializeField] private int practiceSentenceCount = 2;
+    [SerializeField] private int productionShortWordCount = 0;
     [SerializeField] private int productionSentenceCount = 2;
     [SerializeField] private int productionRandomCount = 2;
     [SerializeField] private int randomStringLength = 6;
+    [SerializeField] private int shortWordBlockOffset = 0;
     [SerializeField] private int sentenceBlockOffset = 0;
     [SerializeField] private int randomBlockOffset = 0;
 
@@ -98,10 +101,95 @@ public class KanaTextInputEvaluationController : MonoBehaviour
         set { if (!IsTrialRunning) participantId = string.IsNullOrWhiteSpace(value) ? "P001" : value.Trim(); }
     }
 
+    public string PresetId
+    {
+        get => string.IsNullOrWhiteSpace(presetId) ? KanaEvaluationPresetIds.StandardEval : presetId;
+        set { if (!IsTrialRunning && !string.IsNullOrWhiteSpace(value)) presetId = value.Trim(); }
+    }
+
+    public int ProductionShortWordCount
+    {
+        get => productionShortWordCount;
+        set { if (!IsTrialRunning) productionShortWordCount = Math.Max(0, value); }
+    }
+
+    public int ShortWordBlockOffset
+    {
+        get => shortWordBlockOffset;
+        set { if (!IsTrialRunning) shortWordBlockOffset = Math.Max(0, value); }
+    }
+
     public string[] MethodOrder
     {
         get => methodOrder;
-        set { if (!IsTrialRunning && value != null && value.Length > 0) methodOrder = value; }
+        set { if (!IsTrialRunning && value != null) methodOrder = value; }
+    }
+
+    /// <summary>
+    /// プリセット（quick_demo / simple_eval / standard_eval）を一括適用します。
+    /// クイック実演・簡易評価ではランダム列を使用せず、基本ひらがな3〜5文字の短い単語を出題します。
+    /// </summary>
+    public bool ApplyPreset(string targetPresetId)
+    {
+        if (IsTrialRunning)
+            return false;
+
+        if (string.Equals(targetPresetId, KanaEvaluationPresetIds.QuickDemo, StringComparison.OrdinalIgnoreCase))
+        {
+            presetId = KanaEvaluationPresetIds.QuickDemo;
+            practiceSentenceCount = 0;
+            productionShortWordCount = 1;
+            productionSentenceCount = 0;
+            productionRandomCount = 0;
+            randomStringLength = 6;
+        }
+        else if (string.Equals(targetPresetId, KanaEvaluationPresetIds.SimpleEval, StringComparison.OrdinalIgnoreCase))
+        {
+            presetId = KanaEvaluationPresetIds.SimpleEval;
+            practiceSentenceCount = 0;
+            productionShortWordCount = 1;
+            productionSentenceCount = 1;
+            productionRandomCount = 0;
+            randomStringLength = 6;
+        }
+        else if (string.Equals(targetPresetId, KanaEvaluationPresetIds.StandardEval, StringComparison.OrdinalIgnoreCase))
+        {
+            presetId = KanaEvaluationPresetIds.StandardEval;
+            practiceSentenceCount = 2;
+            productionShortWordCount = 0;
+            productionSentenceCount = 2;
+            productionRandomCount = 2;
+            randomStringLength = 6;
+        }
+        else
+        {
+            presetId = KanaEvaluationPresetIds.Custom;
+        }
+
+        OnStateChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// 現在の選択方式数と各課題数から予定合計試行数を算出します。
+    /// </summary>
+    public int CalculatePlannedTotalTrials()
+    {
+        int methodCount = 0;
+        if (methodOrder != null)
+        {
+            for (int i = 0; i < methodOrder.Length; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(methodOrder[i]))
+                    methodCount++;
+            }
+        }
+
+        int perMethod = Math.Max(0, practiceSentenceCount)
+                      + Math.Max(0, productionShortWordCount)
+                      + Math.Max(0, productionSentenceCount)
+                      + Math.Max(0, productionRandomCount);
+        return methodCount * perMethod;
     }
 
     public int PracticeSentenceCount
@@ -257,13 +345,22 @@ public class KanaTextInputEvaluationController : MonoBehaviour
 
         SubscribeAdapter();
 
+        if (methodOrder == null || methodOrder.Length == 0)
+        {
+            lastErrorMessage = "使用方式を1つ以上選択してください。";
+            OnStateChanged?.Invoke();
+            return false;
+        }
+
         activeConfig = new KanaEvaluationSessionConfig
         {
             participant_id = string.IsNullOrWhiteSpace(participantId) ? "P001" : participantId.Trim(),
             session_id = string.Empty,
+            preset_id = PresetId,
             task_set_id = string.IsNullOrWhiteSpace(taskSetId) ? KanaTextInputTaskCatalog.DefaultBasicSetId : taskSetId.Trim(),
-            method_order = (methodOrder != null && methodOrder.Length > 0) ? (string[])methodOrder.Clone() : new[] { adapter.MethodId },
+            method_order = (string[])methodOrder.Clone(),
             practice_sentence_count = Math.Max(0, practiceSentenceCount),
+            production_short_word_count = Math.Max(0, productionShortWordCount),
             production_sentence_count = Math.Max(0, productionSentenceCount),
             production_random_count = Math.Max(0, productionRandomCount),
             random_string_length = Math.Max(1, randomStringLength),
@@ -276,7 +373,8 @@ public class KanaTextInputEvaluationController : MonoBehaviour
         List<KanaScheduledTrial> built = KanaTextInputTaskCatalog.BuildSessionSchedule(
             activeConfig,
             sentenceBlockOffset,
-            randomBlockOffset);
+            randomBlockOffset,
+            shortWordBlockOffset);
 
         if (built.Count == 0)
         {
@@ -574,6 +672,7 @@ public class KanaTextInputEvaluationController : MonoBehaviour
         {
             trial_id = activeTrialId,
             trial_order = scheduled.trial_order,
+            preset_id = activeConfig != null ? activeConfig.preset_id : PresetId,
             method_id = methodId,
             is_practice = scheduled.task.is_practice,
             task_id = scheduled.task.task_id,

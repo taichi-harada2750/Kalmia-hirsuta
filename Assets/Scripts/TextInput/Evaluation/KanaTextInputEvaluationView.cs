@@ -7,29 +7,65 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
+/// 評価UIのショートカット定義とボタンラベル整形を一元管理します（表示と実動作の単一ソース）。
+/// </summary>
+public static class KanaEvaluationShortcutFormatter
+{
+    public const KeyCode ToggleModeKey = KeyCode.F9;
+    public const KeyCode PrimaryActionKey = KeyCode.F8;
+    public const KeyCode AbortTrialKey = KeyCode.Escape;
+
+    public static string FormatKeyName(KeyCode key)
+    {
+        if (key == KeyCode.None)
+            return string.Empty;
+        if (key == KeyCode.Escape)
+            return "Esc";
+        return key.ToString();
+    }
+
+    public static string FormatLabel(string baseLabel, KeyCode shortcutKey, bool shortcutsEnabled)
+    {
+        string safeBase = baseLabel ?? string.Empty;
+        if (!shortcutsEnabled || shortcutKey == KeyCode.None)
+            return safeBase;
+
+        string keyText = FormatKeyName(shortcutKey);
+        return string.IsNullOrEmpty(keyText) ? safeBase : $"{safeBase} [{keyText}]";
+    }
+}
+
+/// <summary>
 /// 文字入力評価モード用のオーバーレイUIを構築・更新します。
 /// ・通常入力時は評価UIを非表示とし、既存キーボード・入力欄のサイズや配置を縮小・変更しません。
 /// ・本番試行中は速度・誤り率・正誤色・自動補完を一切表示せず、課題文・進捗・開始/完了/中止操作のみを表示します。
 /// ・入力完了/中止操作は文字入力キーと完全に分離し、文字入力イベントとして混入させません。
+/// ・全ボタンを KanaEvaluationKISInputAdapter へ登録し、KIS・マウス・ショートカットのすべてに対応します。
 /// </summary>
 public class KanaTextInputEvaluationView : MonoBehaviour
 {
     [Header("References")]
     [SerializeField] private KanaTextInputEvaluationController controller;
     [SerializeField] private KanaKeyboardPresenter keyboardPresenter;
+    [SerializeField] private KanaEvaluationKISInputAdapter kisInputAdapter;
     [SerializeField] private Canvas targetCanvas;
     [SerializeField] private TMP_FontAsset fontAsset;
 
     [Header("Entry & Shortcuts")]
     [Tooltip("ONにするとCanvas右上に小さな『評価モード』切替ボタンを表示します（通常入力の邪魔にならない位置）。")]
     [SerializeField] private bool showModeToggleButton = true;
-    [Tooltip("実験者向けキーボードショートカット（F9: 評価モード切替、F8: 試行開始/入力完了、Esc: 試行中止）。")]
+    [Tooltip("実験者向けキーボードショートカット（F9: 評価モード切替、F8: 試行開始/入力完了/次へ、Esc: 試行中止）。OFF時はボタンのショートカット表記も省略します。")]
     [SerializeField] private bool enableExperimenterHotkeys = true;
 
     [Header("Layout (Canvas Local Units)")]
     [Tooltip("試行中の課題文バーのY位置。既存InputField(y≈192)の上側余白に収まるよう配置します。")]
     [SerializeField] private float promptBarY = 230f;
-    [SerializeField] private Vector2 promptBarSize = new Vector2(460f, 52f);
+    [SerializeField] private Vector2 promptBarSize = new Vector2(490f, 54f);
+
+    private static readonly Color ActiveToggleColor = new Color(0.18f, 0.56f, 0.36f, 1f);
+    private static readonly Color InactiveToggleColor = new Color(0.30f, 0.33f, 0.39f, 1f);
+    private static readonly Color SelectedPresetColor = new Color(0.20f, 0.50f, 0.78f, 1f);
+    private static readonly Color UnselectedPresetColor = new Color(0.22f, 0.30f, 0.42f, 1f);
 
     private RectTransform overlayRoot;
     private Button modeToggleButton;
@@ -38,10 +74,31 @@ public class KanaTextInputEvaluationView : MonoBehaviour
     // 1. Setup Panel
     private GameObject setupPanel;
     private TMP_InputField participantInput;
+    private Button circleToggleButton;
+    private TMP_Text circleToggleLabel;
+    private Image circleToggleImage;
+    private Button sectorToggleButton;
+    private TMP_Text sectorToggleLabel;
+    private Image sectorToggleImage;
+    private Button dialToggleButton;
+    private TMP_Text dialToggleLabel;
+    private Image dialToggleImage;
     private TMP_Text methodOrderValueText;
+    private Button cycleOrderButton;
     private TMP_Text countsValueText;
+    private Button presetQuickDemoButton;
+    private Image presetQuickDemoImage;
+    private Button presetSimpleEvalButton;
+    private Image presetSimpleEvalImage;
+    private Button presetStandardEvalButton;
+    private Image presetStandardEvalImage;
     private TMP_Text setupErrorText;
+
+    private bool circleSelected = true;
+    private bool sectorSelected = true;
+    private bool dialSelected = false;
     private int selectedOrderPresetIndex;
+    private string localSetupNotice = string.Empty;
 
     // 2. Trial Bar (TrialReady / TrialRunning / TrialFinished)
     private GameObject trialBar;
@@ -49,12 +106,16 @@ public class KanaTextInputEvaluationView : MonoBehaviour
     private TMP_Text promptText;
     private TMP_Text trialStatusText;
     private Button startTrialButton;
+    private TMP_Text startTrialLabel;
     private Button completeTrialButton;
+    private TMP_Text completeTrialLabel;
     private Button abortTrialButton;
+    private TMP_Text abortTrialLabel;
     private Button nextTrialButton;
+    private TMP_Text nextTrialLabel;
     private Button retrySaveBarButton;
 
-    // 3. Result / Summary Panel (TrialFinished optional / SessionFinished)
+    // 3. Result / Summary Panel (SessionFinished)
     private GameObject summaryPanel;
     private TMP_Text summaryTitleText;
     private TMP_Text summaryBodyText;
@@ -65,6 +126,19 @@ public class KanaTextInputEvaluationView : MonoBehaviour
 
     private bool uiBuilt;
 
+    public bool EnableExperimenterHotkeys
+    {
+        get => enableExperimenterHotkeys;
+        set
+        {
+            if (enableExperimenterHotkeys != value)
+            {
+                enableExperimenterHotkeys = value;
+                RefreshView();
+            }
+        }
+    }
+
     private void Awake()
     {
         ResolveReferences();
@@ -73,6 +147,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
     private void OnEnable()
     {
         ResolveReferences();
+        SyncMethodSelectionFromController();
         EnsureUiBuilt();
         if (controller != null)
             controller.OnStateChanged += RefreshView;
@@ -90,7 +165,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         if (!enableExperimenterHotkeys || controller == null)
             return;
 
-        if (Input.GetKeyDown(KeyCode.F9))
+        if (Input.GetKeyDown(KanaEvaluationShortcutFormatter.ToggleModeKey))
         {
             if (controller.IsEvaluationModeActive)
                 controller.ExitEvaluationMode();
@@ -102,7 +177,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         if (!controller.IsEvaluationModeActive)
             return;
 
-        if (Input.GetKeyDown(KeyCode.F8))
+        if (Input.GetKeyDown(KanaEvaluationShortcutFormatter.PrimaryActionKey))
         {
             if (controller.State == KanaEvaluationState.TrialReady)
                 controller.StartCurrentTrial();
@@ -111,7 +186,8 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             else if (controller.State == KanaEvaluationState.TrialFinished)
                 controller.AdvanceToNextTrialOrFinish();
         }
-        else if (Input.GetKeyDown(KeyCode.Escape) && controller.State == KanaEvaluationState.TrialRunning)
+        else if (Input.GetKeyDown(KanaEvaluationShortcutFormatter.AbortTrialKey) &&
+                 controller.State == KanaEvaluationState.TrialRunning)
         {
             controller.AbortCurrentTrial("hotkey_aborted");
         }
@@ -125,6 +201,12 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             controller = FindObjectOfType<KanaTextInputEvaluationController>(true);
         if (keyboardPresenter == null)
             keyboardPresenter = FindObjectOfType<KanaKeyboardPresenter>(true);
+        if (kisInputAdapter == null)
+            kisInputAdapter = GetComponent<KanaEvaluationKISInputAdapter>();
+        if (kisInputAdapter == null)
+            kisInputAdapter = FindObjectOfType<KanaEvaluationKISInputAdapter>(true);
+        if (kisInputAdapter == null)
+            kisInputAdapter = gameObject.AddComponent<KanaEvaluationKISInputAdapter>();
         if (targetCanvas == null)
             targetCanvas = GetComponentInParent<Canvas>();
         if (targetCanvas == null && keyboardPresenter != null && keyboardPresenter.KeyboardRect != null)
@@ -152,6 +234,34 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         }
     }
 
+    private void SyncMethodSelectionFromController()
+    {
+        if (controller == null || controller.MethodOrder == null || controller.MethodOrder.Length == 0)
+        {
+            circleSelected = true;
+            sectorSelected = true;
+            return;
+        }
+
+        bool hasCircle = false;
+        bool hasSector = false;
+        bool hasDial = false;
+        for (int i = 0; i < controller.MethodOrder.Length; i++)
+        {
+            string m = controller.MethodOrder[i];
+            if (string.Equals(m, KanaRingInputMethodAdapter.MethodCircle, StringComparison.OrdinalIgnoreCase))
+                hasCircle = true;
+            else if (string.Equals(m, KanaRingInputMethodAdapter.MethodSector, StringComparison.OrdinalIgnoreCase))
+                hasSector = true;
+            else if (string.Equals(m, KanaRingInputMethodAdapter.MethodDial, StringComparison.OrdinalIgnoreCase))
+                hasDial = true;
+        }
+
+        circleSelected = hasCircle || (!hasSector && !hasDial);
+        sectorSelected = hasSector;
+        dialSelected = hasDial;
+    }
+
     private void EnsureUiBuilt()
     {
         if (uiBuilt || targetCanvas == null)
@@ -170,10 +280,24 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         overlayRoot.localScale = Vector3.one;
         overlayRoot.localRotation = Quaternion.identity;
 
+        if (kisInputAdapter != null)
+        {
+            kisInputAdapter.SetOverlayRoot(overlayRoot);
+            kisInputAdapter.ClearButtons();
+            kisInputAdapter.ClearBlockingPanels();
+        }
+
         BuildModeToggleButton();
         BuildSetupPanel();
         BuildTrialBar();
         BuildSummaryPanel();
+
+        if (kisInputAdapter != null)
+        {
+            kisInputAdapter.RegisterBlockingPanel(setupPanel.GetComponent<RectTransform>());
+            kisInputAdapter.RegisterBlockingPanel(trialBar.GetComponent<RectTransform>());
+            kisInputAdapter.RegisterBlockingPanel(summaryPanel.GetComponent<RectTransform>());
+        }
     }
 
     private void BuildModeToggleButton()
@@ -181,12 +305,12 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         modeToggleButton = CreateButton(
             overlayRoot,
             "Btn_ToggleEvaluationMode",
-            "評価モード",
-            new Vector2(185f, 230f),
-            new Vector2(94f, 28f),
+            KanaEvaluationShortcutFormatter.FormatLabel("評価モード", KanaEvaluationShortcutFormatter.ToggleModeKey, enableExperimenterHotkeys),
+            new Vector2(180f, 230f),
+            new Vector2(118f, 28f),
             new Color(0.16f, 0.34f, 0.56f, 0.92f),
             Color.white,
-            12f,
+            11.5f,
             OnClickToggleEvaluationMode);
         modeToggleLabel = modeToggleButton.GetComponentInChildren<TMP_Text>(true);
         modeToggleButton.gameObject.SetActive(showModeToggleButton);
@@ -194,63 +318,92 @@ public class KanaTextInputEvaluationView : MonoBehaviour
 
     private void BuildSetupPanel()
     {
-        setupPanel = CreatePanel(overlayRoot, "EvaluationSetupPanel", Vector2.zero, new Vector2(400f, 290f), new Color(0.11f, 0.14f, 0.2f, 0.96f));
+        setupPanel = CreatePanel(overlayRoot, "EvaluationSetupPanel", Vector2.zero, new Vector2(430f, 330f), new Color(0.11f, 0.14f, 0.2f, 0.96f));
         RectTransform rt = setupPanel.GetComponent<RectTransform>();
 
-        CreateLabel(rt, "Title", "文字入力評価モード — セッション設定", new Vector2(0f, 118f), new Vector2(370f, 28f), 16f, TextAlignmentOptions.Center, Color.white);
+        CreateLabel(rt, "Title", "文字入力評価モード — セッション設定", new Vector2(0f, 138f), new Vector2(400f, 26f), 16f, TextAlignmentOptions.Center, Color.white);
 
-        CreateLabel(rt, "LblParticipant", "被験者ID (匿名コード):", new Vector2(-105f, 76f), new Vector2(150f, 24f), 13f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
-        participantInput = CreateSimpleInputField(rt, "InputParticipantId", new Vector2(65f, 76f), new Vector2(170f, 28f), controller != null ? controller.ParticipantId : "P001");
+        CreateLabel(rt, "LblParticipant", "被験者ID (匿名コード):", new Vector2(-115f, 98f), new Vector2(155f, 24f), 12.5f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
+        participantInput = CreateSimpleInputField(rt, "InputParticipantId", new Vector2(72f, 98f), new Vector2(185f, 26f), controller != null ? controller.ParticipantId : "P001");
 
-        CreateLabel(rt, "LblOrder", "方式順 (均衡化):", new Vector2(-105f, 36f), new Vector2(150f, 24f), 13f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
-        methodOrderValueText = CreateLabel(rt, "ValOrder", "circle -> sector", new Vector2(20f, 36f), new Vector2(130f, 24f), 13f, TextAlignmentOptions.Left, Color.white);
-        CreateButton(rt, "BtnCycleOrder", "順序切替", new Vector2(132f, 36f), new Vector2(80f, 26f), new Color(0.24f, 0.44f, 0.68f, 1f), Color.white, 12f, OnClickCycleMethodOrder);
+        // 方式の個別選択（円形 / 扇形 / ダイヤル）
+        CreateLabel(rt, "LblMethods", "使用方式 (1〜3方式):", new Vector2(-132f, 60f), new Vector2(130f, 24f), 12f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
+        circleToggleButton = CreateButton(rt, "BtnToggleCircle", "円形: ON", new Vector2(-14f, 60f), new Vector2(78f, 26f), ActiveToggleColor, Color.white, 11f, OnClickToggleCircle);
+        circleToggleLabel = circleToggleButton.GetComponentInChildren<TMP_Text>(true);
+        circleToggleImage = circleToggleButton.GetComponent<Image>();
 
-        CreateLabel(rt, "LblCounts", "課題プリセット:", new Vector2(-105f, -4f), new Vector2(150f, 24f), 13f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
-        countsValueText = CreateLabel(rt, "ValCounts", "練習2 / 文2 / ランダム2", new Vector2(55f, -4f), new Vector2(210f, 24f), 12f, TextAlignmentOptions.Left, Color.white);
+        sectorToggleButton = CreateButton(rt, "BtnToggleSector", "扇形: ON", new Vector2(68f, 60f), new Vector2(78f, 26f), ActiveToggleColor, Color.white, 11f, OnClickToggleSector);
+        sectorToggleLabel = sectorToggleButton.GetComponentInChildren<TMP_Text>(true);
+        sectorToggleImage = sectorToggleButton.GetComponent<Image>();
 
-        CreateButton(rt, "BtnPresetStandard", "標準(2/2/2)", new Vector2(-115f, -40f), new Vector2(105f, 26f), new Color(0.22f, 0.35f, 0.5f, 1f), Color.white, 11f, () => ApplyPreset(2, 2, 2));
-        CreateButton(rt, "BtnPresetPractice", "練習のみ(2/0/0)", new Vector2(0f, -40f), new Vector2(110f, 26f), new Color(0.22f, 0.35f, 0.5f, 1f), Color.white, 11f, () => ApplyPreset(2, 0, 0));
-        CreateButton(rt, "BtnPresetRandom", "ランダム(0/0/4)", new Vector2(115f, -40f), new Vector2(110f, 26f), new Color(0.22f, 0.35f, 0.5f, 1f), Color.white, 11f, () => ApplyPreset(0, 0, 4));
+        dialToggleButton = CreateButton(rt, "BtnToggleDial", "ダイヤル: OFF", new Vector2(156f, 60f), new Vector2(92f, 26f), InactiveToggleColor, Color.white, 10.5f, OnClickToggleDial);
+        dialToggleLabel = dialToggleButton.GetComponentInChildren<TMP_Text>(true);
+        dialToggleImage = dialToggleButton.GetComponent<Image>();
 
-        setupErrorText = CreateLabel(rt, "ErrorText", string.Empty, new Vector2(0f, -74f), new Vector2(360f, 32f), 11f, TextAlignmentOptions.Center, new Color(1f, 0.55f, 0.55f, 1f));
+        // 方式順（均衡化）
+        CreateLabel(rt, "LblOrder", "方式順 (均衡化):", new Vector2(-115f, 24f), new Vector2(155f, 24f), 12.5f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
+        methodOrderValueText = CreateLabel(rt, "ValOrder", "circle -> sector", new Vector2(22f, 24f), new Vector2(138f, 24f), 12.5f, TextAlignmentOptions.Left, Color.white);
+        cycleOrderButton = CreateButton(rt, "BtnCycleOrder", "順序切替", new Vector2(142f, 24f), new Vector2(82f, 26f), new Color(0.24f, 0.44f, 0.68f, 1f), Color.white, 11.5f, OnClickCycleMethodOrder);
 
-        CreateButton(rt, "BtnStartSession", "セッション開始", new Vector2(-78f, -114f), new Vector2(140f, 34f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 14f, OnClickStartSession);
-        CreateButton(rt, "BtnBackToNormal", "通常入力へ戻る", new Vector2(78f, -114f), new Vector2(140f, 34f), new Color(0.36f, 0.38f, 0.44f, 1f), Color.white, 13f, OnClickExitEvaluationMode);
+        // プリセット選択（クイック実演 / 簡易評価 / 標準評価）
+        CreateLabel(rt, "LblPresets", "プリセット選択:", new Vector2(-115f, -12f), new Vector2(155f, 22f), 12.5f, TextAlignmentOptions.Left, new Color(0.85f, 0.9f, 1f, 1f));
+
+        presetQuickDemoButton = CreateButton(rt, "BtnPresetQuickDemo", "クイック実演\n(単語1)", new Vector2(-132f, -46f), new Vector2(124f, 36f), UnselectedPresetColor, Color.white, 11f, () => OnClickSelectPreset(KanaEvaluationPresetIds.QuickDemo));
+        presetQuickDemoImage = presetQuickDemoButton.GetComponent<Image>();
+
+        presetSimpleEvalButton = CreateButton(rt, "BtnPresetSimpleEval", "簡易評価\n(単語1 / 文1)", new Vector2(0f, -46f), new Vector2(124f, 36f), UnselectedPresetColor, Color.white, 11f, () => OnClickSelectPreset(KanaEvaluationPresetIds.SimpleEval));
+        presetSimpleEvalImage = presetSimpleEvalButton.GetComponent<Image>();
+
+        presetStandardEvalButton = CreateButton(rt, "BtnPresetStandardEval", "標準評価\n(2 / 0 / 2 / 2)", new Vector2(132f, -46f), new Vector2(124f, 36f), SelectedPresetColor, Color.white, 11f, () => OnClickSelectPreset(KanaEvaluationPresetIds.StandardEval));
+        presetStandardEvalImage = presetStandardEvalButton.GetComponent<Image>();
+
+        countsValueText = CreateLabel(rt, "ValCounts", string.Empty, new Vector2(0f, -82f), new Vector2(396f, 24f), 11.5f, TextAlignmentOptions.Center, new Color(0.88f, 0.95f, 1f, 1f));
+        setupErrorText = CreateLabel(rt, "ErrorText", string.Empty, new Vector2(0f, -104f), new Vector2(396f, 24f), 11f, TextAlignmentOptions.Center, new Color(1f, 0.58f, 0.58f, 1f));
+
+        CreateButton(rt, "BtnStartSession", "セッション開始", new Vector2(-84f, -138f), new Vector2(148f, 34f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 13.5f, OnClickStartSession);
+        CreateButton(rt, "BtnBackToNormal", "通常入力へ戻る", new Vector2(84f, -138f), new Vector2(148f, 34f), new Color(0.36f, 0.38f, 0.44f, 1f), Color.white, 13f, OnClickExitEvaluationMode);
     }
 
     private void BuildTrialBar()
     {
-        trialBar = CreatePanel(overlayRoot, "EvaluationTrialBar", new Vector2(-20f, promptBarY), promptBarSize, new Color(0.1f, 0.13f, 0.19f, 0.94f));
+        trialBar = CreatePanel(overlayRoot, "EvaluationTrialBar", new Vector2(-10f, promptBarY), promptBarSize, new Color(0.1f, 0.13f, 0.19f, 0.94f));
         RectTransform rt = trialBar.GetComponent<RectTransform>();
 
-        trialProgressText = CreateLabel(rt, "Progress", "方式: Circle | 1/6 [文章]", new Vector2(-115f, 15f), new Vector2(215f, 18f), 11f, TextAlignmentOptions.Left, new Color(0.76f, 0.88f, 1f, 1f));
-        trialStatusText = CreateLabel(rt, "Status", string.Empty, new Vector2(110f, 15f), new Vector2(220f, 18f), 10f, TextAlignmentOptions.Right, new Color(1f, 0.86f, 0.52f, 1f));
+        trialProgressText = CreateLabel(rt, "Progress", "方式: Circle | 1/6 [文章]", new Vector2(-115f, 16f), new Vector2(245f, 18f), 11f, TextAlignmentOptions.Left, new Color(0.76f, 0.88f, 1f, 1f));
+        trialStatusText = CreateLabel(rt, "Status", string.Empty, new Vector2(120f, 16f), new Vector2(230f, 18f), 10f, TextAlignmentOptions.Right, new Color(1f, 0.86f, 0.52f, 1f));
 
-        promptText = CreateLabel(rt, "PromptText", "課題文", new Vector2(-55f, -7f), new Vector2(330f, 28f), 18f, TextAlignmentOptions.Left, Color.white);
+        promptText = CreateLabel(rt, "PromptText", "課題文", new Vector2(-95f, -8f), new Vector2(280f, 28f), 17.5f, TextAlignmentOptions.Left, Color.white);
 
-        startTrialButton = CreateButton(rt, "BtnStartTrial", "計測開始", new Vector2(150f, -7f), new Vector2(82f, 26f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 12f, () => controller?.StartCurrentTrial());
-        completeTrialButton = CreateButton(rt, "BtnCompleteTrial", "入力完了", new Vector2(115f, -7f), new Vector2(74f, 26f), new Color(0.16f, 0.52f, 0.78f, 1f), Color.white, 12f, () => controller?.CompleteCurrentTrial("button_completed"));
-        abortTrialButton = CreateButton(rt, "BtnAbortTrial", "中止", new Vector2(194f, -7f), new Vector2(58f, 26f), new Color(0.68f, 0.24f, 0.24f, 1f), Color.white, 12f, () => controller?.AbortCurrentTrial("button_aborted"));
-        nextTrialButton = CreateButton(rt, "BtnNextTrial", "次へ", new Vector2(150f, -7f), new Vector2(76f, 26f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 12f, () => controller?.AdvanceToNextTrialOrFinish());
-        retrySaveBarButton = CreateButton(rt, "BtnRetrySaveBar", "再保存", new Vector2(68f, -7f), new Vector2(68f, 26f), new Color(0.75f, 0.45f, 0.14f, 1f), Color.white, 11f, () => controller?.RetrySave());
+        startTrialButton = CreateButton(rt, "BtnStartTrial", "計測開始", new Vector2(168f, -8f), new Vector2(120f, 26f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 11.5f, () => controller?.StartCurrentTrial());
+        startTrialLabel = startTrialButton.GetComponentInChildren<TMP_Text>(true);
+
+        completeTrialButton = CreateButton(rt, "BtnCompleteTrial", "入力完了", new Vector2(106f, -8f), new Vector2(106f, 26f), new Color(0.16f, 0.52f, 0.78f, 1f), Color.white, 11.5f, () => controller?.CompleteCurrentTrial("button_completed"));
+        completeTrialLabel = completeTrialButton.GetComponentInChildren<TMP_Text>(true);
+
+        abortTrialButton = CreateButton(rt, "BtnAbortTrial", "中止", new Vector2(200f, -8f), new Vector2(76f, 26f), new Color(0.68f, 0.24f, 0.24f, 1f), Color.white, 11.5f, () => controller?.AbortCurrentTrial("button_aborted"));
+        abortTrialLabel = abortTrialButton.GetComponentInChildren<TMP_Text>(true);
+
+        nextTrialButton = CreateButton(rt, "BtnNextTrial", "次へ", new Vector2(174f, -8f), new Vector2(104f, 26f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 11.5f, () => controller?.AdvanceToNextTrialOrFinish());
+        nextTrialLabel = nextTrialButton.GetComponentInChildren<TMP_Text>(true);
+
+        retrySaveBarButton = CreateButton(rt, "BtnRetrySaveBar", "再保存", new Vector2(80f, -8f), new Vector2(72f, 26f), new Color(0.75f, 0.45f, 0.14f, 1f), Color.white, 11f, () => controller?.RetrySave());
     }
 
     private void BuildSummaryPanel()
     {
-        summaryPanel = CreatePanel(overlayRoot, "EvaluationSummaryPanel", Vector2.zero, new Vector2(460f, 300f), new Color(0.1f, 0.13f, 0.19f, 0.96f));
+        summaryPanel = CreatePanel(overlayRoot, "EvaluationSummaryPanel", Vector2.zero, new Vector2(470f, 305f), new Color(0.1f, 0.13f, 0.19f, 0.96f));
         RectTransform rt = summaryPanel.GetComponent<RectTransform>();
 
-        summaryTitleText = CreateLabel(rt, "SummaryTitle", "評価セッション結果", new Vector2(0f, 126f), new Vector2(430f, 26f), 16f, TextAlignmentOptions.Center, Color.white);
-        summaryBodyText = CreateLabel(rt, "SummaryBody", string.Empty, new Vector2(0f, 18f), new Vector2(430f, 170f), 11.5f, TextAlignmentOptions.TopLeft, new Color(0.92f, 0.95f, 1f, 1f));
+        summaryTitleText = CreateLabel(rt, "SummaryTitle", "評価セッション結果", new Vector2(0f, 128f), new Vector2(440f, 26f), 15.5f, TextAlignmentOptions.Center, Color.white);
+        summaryBodyText = CreateLabel(rt, "SummaryBody", string.Empty, new Vector2(0f, 18f), new Vector2(440f, 174f), 11.5f, TextAlignmentOptions.TopLeft, new Color(0.92f, 0.95f, 1f, 1f));
         summaryBodyText.enableWordWrapping = true;
 
-        savePathText = CreateLabel(rt, "SavePath", string.Empty, new Vector2(0f, -84f), new Vector2(430f, 26f), 10f, TextAlignmentOptions.Left, new Color(0.72f, 0.88f, 0.78f, 1f));
+        savePathText = CreateLabel(rt, "SavePath", string.Empty, new Vector2(0f, -86f), new Vector2(440f, 26f), 10f, TextAlignmentOptions.Left, new Color(0.72f, 0.88f, 0.78f, 1f));
         savePathText.enableWordWrapping = true;
 
-        summaryRetrySaveButton = CreateButton(rt, "BtnRetrySave", "再保存", new Vector2(-145f, -122f), new Vector2(100f, 30f), new Color(0.75f, 0.45f, 0.14f, 1f), Color.white, 12f, () => controller?.RetrySave());
-        summaryNewSessionButton = CreateButton(rt, "BtnNewSession", "新規セッション", new Vector2(0f, -122f), new Vector2(130f, 30f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 12f, () => controller?.EnterEvaluationMode());
-        summaryExitButton = CreateButton(rt, "BtnExitSummary", "通常入力へ戻る", new Vector2(145f, -122f), new Vector2(125f, 30f), new Color(0.36f, 0.38f, 0.44f, 1f), Color.white, 12f, OnClickExitEvaluationMode);
+        summaryRetrySaveButton = CreateButton(rt, "BtnRetrySave", "再保存", new Vector2(-148f, -124f), new Vector2(100f, 30f), new Color(0.75f, 0.45f, 0.14f, 1f), Color.white, 12f, () => controller?.RetrySave());
+        summaryNewSessionButton = CreateButton(rt, "BtnNewSession", "新規セッション", new Vector2(0f, -124f), new Vector2(130f, 30f), new Color(0.18f, 0.58f, 0.34f, 1f), Color.white, 12f, () => controller?.EnterEvaluationMode());
+        summaryExitButton = CreateButton(rt, "BtnExitSummary", "通常入力へ戻る", new Vector2(148f, -124f), new Vector2(128f, 30f), new Color(0.36f, 0.38f, 0.44f, 1f), Color.white, 12f, OnClickExitEvaluationMode);
     }
 
     public void RefreshView()
@@ -264,8 +417,24 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         {
             modeToggleButton.gameObject.SetActive(showModeToggleButton && st != KanaEvaluationState.TrialRunning);
             if (modeToggleLabel != null)
-                modeToggleLabel.text = controller.IsEvaluationModeActive ? "通常入力へ" : "評価モード";
+            {
+                string baseToggle = controller.IsEvaluationModeActive ? "通常入力へ" : "評価モード";
+                modeToggleLabel.text = KanaEvaluationShortcutFormatter.FormatLabel(
+                    baseToggle,
+                    KanaEvaluationShortcutFormatter.ToggleModeKey,
+                    enableExperimenterHotkeys);
+            }
         }
+
+        // ショートカット割当のある試行操作ボタンのラベルを同期（無効時は省略）
+        if (startTrialLabel != null)
+            startTrialLabel.text = KanaEvaluationShortcutFormatter.FormatLabel("計測開始", KanaEvaluationShortcutFormatter.PrimaryActionKey, enableExperimenterHotkeys);
+        if (completeTrialLabel != null)
+            completeTrialLabel.text = KanaEvaluationShortcutFormatter.FormatLabel("入力完了", KanaEvaluationShortcutFormatter.PrimaryActionKey, enableExperimenterHotkeys);
+        if (abortTrialLabel != null)
+            abortTrialLabel.text = KanaEvaluationShortcutFormatter.FormatLabel("中止", KanaEvaluationShortcutFormatter.AbortTrialKey, enableExperimenterHotkeys);
+        if (nextTrialLabel != null)
+            nextTrialLabel.text = KanaEvaluationShortcutFormatter.FormatLabel("次へ", KanaEvaluationShortcutFormatter.PrimaryActionKey, enableExperimenterHotkeys);
 
         setupPanel.SetActive(st == KanaEvaluationState.SessionSetup);
         trialBar.SetActive(st == KanaEvaluationState.TrialReady || st == KanaEvaluationState.TrialRunning || st == KanaEvaluationState.TrialFinished);
@@ -273,12 +442,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
 
         if (st == KanaEvaluationState.SessionSetup)
         {
-            if (methodOrderValueText != null && controller.MethodOrder != null)
-                methodOrderValueText.text = string.Join(" -> ", controller.MethodOrder);
-            if (countsValueText != null)
-                countsValueText.text = $"練習{controller.PracticeSentenceCount} / 文{controller.ProductionSentenceCount} / ランダム{controller.ProductionRandomCount} (各{controller.RandomStringLength}文字)";
-            if (setupErrorText != null)
-                setupErrorText.text = controller.LastErrorMessage ?? string.Empty;
+            RefreshSetupPanel();
         }
         else if (st == KanaEvaluationState.TrialReady || st == KanaEvaluationState.TrialRunning || st == KanaEvaluationState.TrialFinished)
         {
@@ -287,7 +451,9 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             {
                 string modeLabel = scheduled.task.is_practice
                     ? "練習"
-                    : scheduled.task.mode == KanaEvaluationMode.RandomString ? "ランダム" : "文章";
+                    : scheduled.task.mode == KanaEvaluationMode.ShortWord
+                        ? "単語"
+                        : scheduled.task.mode == KanaEvaluationMode.RandomString ? "ランダム" : "文章";
                 trialProgressText.text = $"方式: {scheduled.method_id} | {controller.CurrentTrialIndex + 1}/{controller.Schedule.Count} [{modeLabel}] ({scheduled.task.task_id})";
                 // 本番中に正誤色・補完は一切出さず、純粋な目標文のみ白文字で提示
                 promptText.color = Color.white;
@@ -321,7 +487,9 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         }
         else if (st == KanaEvaluationState.SessionFinished)
         {
-            summaryTitleText.text = $"評価セッション結果 (被験者: {controller.ActiveConfig?.participant_id ?? controller.ParticipantId})";
+            string activePreset = controller.ActiveConfig != null ? controller.ActiveConfig.preset_id : controller.PresetId;
+            string presetDisplay = KanaEvaluationPresetIds.GetDisplayName(activePreset);
+            summaryTitleText.text = $"評価セッション結果 ({presetDisplay} / 被験者: {controller.ActiveConfig?.participant_id ?? controller.ParticipantId})";
             summaryBodyText.text = BuildSessionSummaryText();
             savePathText.text = controller.HasUnsavedData
                 ? $"保存エラーあり: {controller.LastErrorMessage}\n保存先: {controller.SaveDirectory}"
@@ -330,13 +498,74 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         }
     }
 
+    private void RefreshSetupPanel()
+    {
+        if (circleToggleLabel != null)
+            circleToggleLabel.text = circleSelected ? "円形: ON" : "円形: OFF";
+        if (circleToggleImage != null)
+            circleToggleImage.color = circleSelected ? ActiveToggleColor : InactiveToggleColor;
+
+        if (sectorToggleLabel != null)
+            sectorToggleLabel.text = sectorSelected ? "扇形: ON" : "扇形: OFF";
+        if (sectorToggleImage != null)
+            sectorToggleImage.color = sectorSelected ? ActiveToggleColor : InactiveToggleColor;
+
+        if (dialToggleLabel != null)
+            dialToggleLabel.text = dialSelected ? "ダイヤル: ON" : "ダイヤル: OFF";
+        if (dialToggleImage != null)
+            dialToggleImage.color = dialSelected ? ActiveToggleColor : InactiveToggleColor;
+
+        int methodCount = controller.MethodOrder != null ? controller.MethodOrder.Length : 0;
+        if (methodOrderValueText != null)
+        {
+            if (methodCount == 0)
+                methodOrderValueText.text = "(未選択)";
+            else if (methodCount == 1)
+                methodOrderValueText.text = $"{controller.MethodOrder[0]} (単独)";
+            else
+                methodOrderValueText.text = string.Join(" -> ", controller.MethodOrder);
+        }
+
+        if (cycleOrderButton != null)
+            cycleOrderButton.interactable = methodCount >= 2;
+
+        string activePreset = controller.PresetId;
+        if (presetQuickDemoImage != null)
+            presetQuickDemoImage.color = string.Equals(activePreset, KanaEvaluationPresetIds.QuickDemo, StringComparison.OrdinalIgnoreCase)
+                ? SelectedPresetColor : UnselectedPresetColor;
+        if (presetSimpleEvalImage != null)
+            presetSimpleEvalImage.color = string.Equals(activePreset, KanaEvaluationPresetIds.SimpleEval, StringComparison.OrdinalIgnoreCase)
+                ? SelectedPresetColor : UnselectedPresetColor;
+        if (presetStandardEvalImage != null)
+            presetStandardEvalImage.color = string.Equals(activePreset, KanaEvaluationPresetIds.StandardEval, StringComparison.OrdinalIgnoreCase)
+                ? SelectedPresetColor : UnselectedPresetColor;
+
+        int totalTrials = controller.CalculatePlannedTotalTrials();
+        if (countsValueText != null)
+        {
+            string presetLabel = KanaEvaluationPresetIds.GetDisplayName(activePreset);
+            countsValueText.text =
+                $"[{presetLabel}] 練習{controller.PracticeSentenceCount} / 単語{controller.ProductionShortWordCount} / 文{controller.ProductionSentenceCount} / ランダム{controller.ProductionRandomCount} | 合計 {totalTrials}問 ({methodCount}方式)";
+        }
+
+        if (setupErrorText != null)
+        {
+            setupErrorText.text = !string.IsNullOrEmpty(controller.LastErrorMessage)
+                ? controller.LastErrorMessage
+                : localSetupNotice;
+        }
+    }
+
     private string BuildSessionSummaryText()
     {
         IReadOnlyList<KanaTrialResult> results = controller.CompletedTrials;
         List<KanaMethodSummaryStats> stats = KanaMethodSummaryStats.SummarizeByMethod(results);
+        string activePreset = controller.ActiveConfig != null ? controller.ActiveConfig.preset_id : controller.PresetId;
+        bool isFormal = KanaEvaluationPresetIds.IsFormalEvaluationPreset(activePreset);
 
         StringBuilder sb = new StringBuilder(512);
-        sb.AppendLine("【方式別 本番集計（練習・中止・無効を除外）】");
+        sb.AppendLine($"【区分】{KanaEvaluationPresetIds.GetDisplayName(activePreset)} (preset_id={activePreset} / {(isFormal ? "正式評価" : "実演・簡易評価（正式集計と区分）")})");
+        sb.AppendLine("【方式別 集計（練習・中止・無効を除外）】");
         if (stats.Count == 0)
         {
             sb.AppendLine("記録された試行はありません。");
@@ -347,7 +576,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             {
                 KanaMethodSummaryStats s = stats[i];
                 sb.AppendLine(
-                    $"・{s.MethodId}: 本番完了={s.ProductionCompletedCount} (練習={s.PracticeCount}, 中止={s.AbortedCount}, 無効={s.InvalidatedCount}) | " +
+                    $"・{s.MethodId}: 完了={s.ProductionCompletedCount} (練習={s.PracticeCount}, 中止={s.AbortedCount}, 無効={s.InvalidatedCount}) | " +
                     $"TaskCPM={Fmt(s.MeanTaskCPM)} / EntryCPM={Fmt(s.MeanEntryCPM)} / CER={FmtPct(s.MeanCER)} / TER={FmtPct(s.MeanTER)} / APC={Fmt(s.MeanActionsPerChar)}");
             }
         }
@@ -391,29 +620,115 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             controller.EnterEvaluationMode();
     }
 
-    private void OnClickCycleMethodOrder()
+    private void OnClickToggleCircle()
     {
-        if (controller == null || controller.Adapter == null)
+        if (controller == null || controller.IsTrialRunning)
             return;
 
-        List<string[]> orders = KanaTextInputTaskCatalog.GetCounterbalancedMethodOrders(controller.Adapter.AvailableMethodIds);
+        if (circleSelected && !sectorSelected && !dialSelected)
+        {
+            localSetupNotice = "使用方式は最低1つ選択してください。";
+            RefreshView();
+            return;
+        }
+
+        circleSelected = !circleSelected;
+        localSetupNotice = string.Empty;
+        ApplySelectedMethodsToController();
+    }
+
+    private void OnClickToggleSector()
+    {
+        if (controller == null || controller.IsTrialRunning)
+            return;
+
+        if (sectorSelected && !circleSelected && !dialSelected)
+        {
+            localSetupNotice = "使用方式は最低1つ選択してください。";
+            RefreshView();
+            return;
+        }
+
+        sectorSelected = !sectorSelected;
+        localSetupNotice = string.Empty;
+        ApplySelectedMethodsToController();
+    }
+
+    private void OnClickToggleDial()
+    {
+        if (controller == null || controller.IsTrialRunning)
+            return;
+
+        if (dialSelected && !circleSelected && !sectorSelected)
+        {
+            localSetupNotice = "使用方式は最低1つ選択してください。";
+            RefreshView();
+            return;
+        }
+
+        dialSelected = !dialSelected;
+        localSetupNotice = string.Empty;
+        ApplySelectedMethodsToController();
+    }
+
+    private void ApplySelectedMethodsToController()
+    {
+        if (controller == null)
+            return;
+
+        List<string> selected = BuildSelectedMethodList();
+        List<string[]> orders = KanaTextInputTaskCatalog.GetCounterbalancedMethodOrders(selected);
+        if (orders.Count > 0)
+        {
+            selectedOrderPresetIndex %= orders.Count;
+            controller.MethodOrder = orders[selectedOrderPresetIndex];
+        }
+        else
+        {
+            controller.MethodOrder = selected.ToArray();
+        }
+
+        RefreshView();
+    }
+
+    private List<string> BuildSelectedMethodList()
+    {
+        List<string> list = new List<string>(3);
+        if (circleSelected)
+            list.Add(KanaRingInputMethodAdapter.MethodCircle);
+        if (sectorSelected)
+            list.Add(KanaRingInputMethodAdapter.MethodSector);
+        if (dialSelected)
+            list.Add(KanaRingInputMethodAdapter.MethodDial);
+        return list;
+    }
+
+    private void OnClickCycleMethodOrder()
+    {
+        if (controller == null || controller.IsTrialRunning)
+            return;
+
+        List<string> selected = BuildSelectedMethodList();
+        if (selected.Count < 2)
+            return;
+
+        List<string[]> orders = KanaTextInputTaskCatalog.GetCounterbalancedMethodOrders(selected);
         if (orders.Count == 0)
             return;
 
         selectedOrderPresetIndex = (selectedOrderPresetIndex + 1) % orders.Count;
         controller.MethodOrder = orders[selectedOrderPresetIndex];
+        localSetupNotice = string.Empty;
         RefreshView();
     }
 
-    private void ApplyPreset(int practice, int sentence, int random)
+    private void OnClickSelectPreset(string presetId)
     {
-        if (controller == null)
+        if (controller == null || controller.IsTrialRunning)
             return;
 
-        controller.PracticeSentenceCount = practice;
-        controller.ProductionSentenceCount = sentence;
-        controller.ProductionRandomCount = random;
-        RefreshView();
+        localSetupNotice = string.Empty;
+        controller.ApplyPreset(presetId);
     }
 
     private void OnClickStartSession()
@@ -421,6 +736,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
         if (controller == null)
             return;
 
+        localSetupNotice = string.Empty;
         if (participantInput != null && !string.IsNullOrWhiteSpace(participantInput.text))
             controller.ParticipantId = participantInput.text.Trim();
 
@@ -518,6 +834,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             btn.onClick.AddListener(onClick);
 
         CreateLabel(rt, "Label", label, Vector2.zero, size - new Vector2(6f, 4f), fontSize, TextAlignmentOptions.Center, textColor);
+        kisInputAdapter?.RegisterButton(btn);
         return btn;
     }
 
