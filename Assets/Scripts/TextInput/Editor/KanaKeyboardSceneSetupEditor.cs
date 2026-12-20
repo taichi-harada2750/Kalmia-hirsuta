@@ -276,10 +276,14 @@ public static class KanaKeyboardSceneSetupEditor
             ? presenter.KeyboardRect.GetComponentInParent<Canvas>()
             : Object.FindObjectOfType<Canvas>(true);
 
+        GameObject switcherObj = SetupModeSwitcherInternal(presenter, controller, layout, evalController, view, targetCanvas);
+        KanaTextInputModeSwitcherView switcherView = switcherObj != null ? switcherObj.GetComponent<KanaTextInputModeSwitcherView>() : null;
+
         SerializedObject viewSo = new SerializedObject(view);
         viewSo.FindProperty("controller").objectReferenceValue = evalController;
         viewSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
         viewSo.FindProperty("kisInputAdapter").objectReferenceValue = kisInputAdapter;
+        viewSo.FindProperty("modeSwitcherView").objectReferenceValue = switcherView;
         viewSo.FindProperty("targetCanvas").objectReferenceValue = targetCanvas;
         viewSo.ApplyModifiedProperties();
 
@@ -287,6 +291,85 @@ public static class KanaKeyboardSceneSetupEditor
         Undo.CollapseUndoOperations(undoGroup);
         Selection.activeGameObject = hostObj;
 
-        Debug.Log("[KanaKeyboardSceneSetupEditor] 文字入力評価モード（TextInputEvaluationRoot）をセットアップしました。既定は通常入力モード（startInEvaluationMode=false）です。");
+        Debug.Log("[KanaKeyboardSceneSetupEditor] 文字入力評価モード（TextInputEvaluationRoot）およびゲーム内方式切替UI（TextInputModeSwitcher）をセットアップしました。既定は通常入力モード（startInEvaluationMode=false）です。");
+    }
+
+    [MenuItem("Tools/Kalmia/TextInput/Setup In-Game Mode Switcher In Current Scene")]
+    public static void SetupInGameModeSwitcherInCurrentScene()
+    {
+        KanaKeyboardPresenter presenter = Object.FindObjectOfType<KanaKeyboardPresenter>(true);
+        KanaRingController controller = Object.FindObjectOfType<KanaRingController>(true);
+        KanaRingLayout layout = Object.FindObjectOfType<KanaRingLayout>(true);
+        KanaTextInputEvaluationController evalController = Object.FindObjectOfType<KanaTextInputEvaluationController>(true);
+        KanaTextInputEvaluationView evalView = Object.FindObjectOfType<KanaTextInputEvaluationView>(true);
+
+        if (presenter == null || controller == null)
+        {
+            EditorUtility.DisplayDialog(
+                "In-Game Mode Switcher Setup",
+                "現在のシーンに KanaKeyboardPresenter または KanaRingController が見つかりませんでした。\nKIS DEV シーンを開いた状態で実行してください。",
+                "OK");
+            return;
+        }
+
+        Undo.IncrementCurrentGroup();
+        int undoGroup = Undo.GetCurrentGroup();
+        Undo.SetCurrentGroupName("Setup In-Game TextInput Mode Switcher");
+
+        Canvas targetCanvas = presenter.KeyboardRect != null
+            ? presenter.KeyboardRect.GetComponentInParent<Canvas>()
+            : Object.FindObjectOfType<Canvas>(true);
+
+        GameObject switcherObj = SetupModeSwitcherInternal(presenter, controller, layout, evalController, evalView, targetCanvas);
+        Undo.CollapseUndoOperations(undoGroup);
+        Selection.activeGameObject = switcherObj;
+
+        Debug.Log("[KanaKeyboardSceneSetupEditor] ゲーム内方式切替UI（TextInputModeSwitcher）のセットアップと参照接続を完了しました。");
+    }
+
+    private static GameObject SetupModeSwitcherInternal(
+        KanaKeyboardPresenter presenter,
+        KanaRingController controller,
+        KanaRingLayout layout,
+        KanaTextInputEvaluationController evalController,
+        KanaTextInputEvaluationView evalView,
+        Canvas targetCanvas)
+    {
+        KanaTextInputModeSwitcherView switcher = Object.FindObjectOfType<KanaTextInputModeSwitcherView>(true);
+        GameObject switcherObj;
+        if (switcher != null)
+        {
+            switcherObj = switcher.gameObject;
+        }
+        else
+        {
+            switcherObj = new GameObject("TextInputModeSwitcher");
+            Undo.RegisterCreatedObjectUndo(switcherObj, "Create TextInputModeSwitcher");
+            if (presenter.transform.parent != null)
+                switcherObj.transform.SetParent(presenter.transform.parent, false);
+            switcher = Undo.AddComponent<KanaTextInputModeSwitcherView>(switcherObj);
+        }
+
+        KanaEvaluationKISInputAdapter switcherKis = switcherObj.GetComponent<KanaEvaluationKISInputAdapter>();
+        if (switcherKis == null)
+            switcherKis = Undo.AddComponent<KanaEvaluationKISInputAdapter>(switcherObj);
+
+        SerializedObject kisSo = new SerializedObject(switcherKis);
+        kisSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        kisSo.FindProperty("ringController").objectReferenceValue = controller;
+        kisSo.ApplyModifiedProperties();
+
+        SerializedObject swSo = new SerializedObject(switcher);
+        swSo.FindProperty("ringController").objectReferenceValue = controller;
+        swSo.FindProperty("ringLayout").objectReferenceValue = layout;
+        swSo.FindProperty("keyboardPresenter").objectReferenceValue = presenter;
+        swSo.FindProperty("evaluationController").objectReferenceValue = evalController;
+        swSo.FindProperty("evaluationView").objectReferenceValue = evalView;
+        swSo.FindProperty("kisInputAdapter").objectReferenceValue = switcherKis;
+        swSo.FindProperty("targetCanvas").objectReferenceValue = targetCanvas;
+        swSo.ApplyModifiedProperties();
+
+        EditorUtility.SetDirty(switcherObj);
+        return switcherObj;
     }
 }

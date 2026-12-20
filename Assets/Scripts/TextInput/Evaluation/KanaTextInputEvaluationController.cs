@@ -81,6 +81,10 @@ public class KanaTextInputEvaluationController : MonoBehaviour
     public KanaEvaluationState State => state;
     public bool IsEvaluationModeActive => state != KanaEvaluationState.NormalInput;
     public bool IsTrialRunning => state == KanaEvaluationState.TrialRunning;
+    public bool IsEvaluationSessionInProgress =>
+        state == KanaEvaluationState.TrialReady ||
+        state == KanaEvaluationState.TrialRunning ||
+        state == KanaEvaluationState.TrialFinished;
     public KanaEvaluationSessionConfig ActiveConfig => activeConfig;
     public IReadOnlyList<KanaScheduledTrial> Schedule => schedule;
     public IReadOnlyList<KanaTrialResult> CompletedTrials => completedTrials;
@@ -559,18 +563,71 @@ public class KanaTextInputEvaluationController : MonoBehaviour
     }
 
     /// <summary>
-    /// 試行間またはセットアップ時に方式を手動切替します。試行中は拒否します。
+    /// 通常入力時またはセットアップ時に方式を手動切替します。
+    /// 評価セッション進行中（試行準備・計測中・試行間）および入力操作中/復帰中は拒否します。
     /// </summary>
     public bool TrySwitchMethodManually(string methodId)
     {
-        if (IsTrialRunning)
+        return TrySwitchMethodManually(methodId, out _);
+    }
+
+    /// <summary>
+    /// 通常入力時またはセットアップ時に方式を手動切替し、失敗時は理由を返します（Phase 3.1.1）。
+    /// 既に選択中の方式は何もせず false を返します（エラー扱いしません）。
+    /// </summary>
+    public bool TrySwitchMethodManually(string methodId, out string failureReason)
+    {
+        failureReason = string.Empty;
+        if (string.IsNullOrWhiteSpace(methodId))
         {
-            lastErrorMessage = "試行中は入力方式を変更できません。中止または完了後に切り替えてください。";
+            failureReason = "切替先の方式IDが空です。";
+            return false;
+        }
+
+        if (IsEvaluationSessionInProgress)
+        {
+            failureReason = "評価セッション進行中（試行準備・計測中・試行間）は方式を手動変更できません。";
+            lastErrorMessage = failureReason;
             OnStateChanged?.Invoke();
             return false;
         }
 
-        return SwitchMethodBetweenTrials(methodId, "manual_switch");
+        ResolveAdapter();
+        if (adapter == null)
+        {
+            failureReason = "入力方式アダプタが見つかりません。";
+            lastErrorMessage = failureReason;
+            OnStateChanged?.Invoke();
+            return false;
+        }
+
+        if (string.Equals(adapter.MethodId, methodId, StringComparison.OrdinalIgnoreCase))
+        {
+            // 既に選択中の方式は何もしない
+            return false;
+        }
+
+        if (!adapter.CanSwitchMethodNow)
+        {
+            failureReason = "入力操作中または復帰中のため方式を切り替えられません。待機状態で再試行してください。";
+            lastErrorMessage = failureReason;
+            OnStateChanged?.Invoke();
+            return false;
+        }
+
+        bool ok = SwitchMethodBetweenTrials(methodId, "manual_switch");
+        if (!ok)
+        {
+            failureReason = $"方式 '{methodId}' への切替に失敗しました。";
+            lastErrorMessage = failureReason;
+        }
+        else
+        {
+            lastErrorMessage = string.Empty;
+        }
+
+        OnStateChanged?.Invoke();
+        return ok;
     }
 
     /// <summary>

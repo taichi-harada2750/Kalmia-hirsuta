@@ -925,9 +925,63 @@ public static class KanaTextInputSelfTests
 
         string dialSessionJson = KanaTextInputEvaluationExporter.BuildSessionJson(
             threeMethodQuick,
-            new KanaInputMethodMetadata { dial_direction = "Clockwise", dial_stopper_angle_deg = 18f, dial_arrival_tolerance_deg = 3f, dial_return_duration_sec = 0.2f },
+            new KanaInputMethodMetadata { dial_direction = "Clockwise", dial_rotation_gain = 2.0f, dial_stopper_angle_deg = 18f, dial_arrival_tolerance_deg = 3f, dial_return_duration_sec = 0.2f },
             "S_DIAL", DateTime.UtcNow, DateTime.Now, "2022.3.38f1", "1.0", "UnitTest");
-        Assert(dialSessionJson.Contains("\"dial_settings\"") && dialSessionJson.Contains("\"stopper_angle_deg\": 18"),
-            "session.json persists dial_settings metadata");
+        Assert(dialSessionJson.Contains("\"dial_settings\"") &&
+               dialSessionJson.Contains("\"stopper_angle_deg\": 18") &&
+               dialSessionJson.Contains("\"rotation_gain\": 2"),
+            "session.json persists dial_settings including rotation_gain");
+
+        // 20-6. Phase 3.1: ダイヤル回転倍率（1.0互換・2.0/3.0到達・手角度とダイヤル角度の分離・倍率前異常ジャンプ判定・外側取消）
+        KanaDialDragSession gain2 = default;
+        gain2.Begin(KanaRow.Wa, 324f, 0f, KanaDialRotationMath.ClockwiseTopAngleToUnitVector(324f) * 90f, Vector2.zero, 18f, KanaDialDirection.Clockwise, 3f, 5f, 24f, 175f, 90f, 2.0f);
+        // 手を27°回す -> ダイヤルは 27 * 2.0 = 54° に到達しストッパー停止（手の実角度27°とダイヤル実角度54°を区別）
+        KanaDialUpdateStatus g2St = gain2.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(351f) * 90f, Vector2.zero, out _);
+        Assert(g2St == KanaDialUpdateStatus.StopReached && gain2.IsStopReached &&
+               Mathf.Abs(gain2.CurrentRotationDeg - 54f) < 0.1f &&
+               Mathf.Abs(gain2.CurrentHandRotationDeg - 27f) < 0.1f,
+            "Dial gain=2.0 reaches 54deg stop with 27deg hand rotation and separates hand vs dial angle");
+
+        // 倍率3.0: 手を18°回す -> ダイヤル54°到達
+        KanaDialDragSession gain3 = default;
+        gain3.Begin(KanaRow.Wa, 324f, 0f, KanaDialRotationMath.ClockwiseTopAngleToUnitVector(324f) * 90f, Vector2.zero, 18f, KanaDialDirection.Clockwise, 3f, 5f, 24f, 175f, 90f, 3.0f);
+        KanaDialUpdateStatus g3St = gain3.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(342f) * 90f, Vector2.zero, out _);
+        Assert(g3St == KanaDialUpdateStatus.StopReached &&
+               Mathf.Abs(gain3.CurrentRotationDeg - 54f) < 0.1f &&
+               Mathf.Abs(gain3.CurrentHandRotationDeg - 18f) < 0.1f,
+            "Dial gain=3.0 reaches 54deg stop with 18deg hand rotation");
+
+        // 異常ジャンプ判定は倍率適用前の手角度差(>90°)で行う: 40°手移動(ダイヤル120°相当)は正常通過、110°手移動は異常ジャンプ無視
+        KanaDialDragSession gainJump = default;
+        gainJump.Begin(KanaRow.Ka, 36f, 0f, KanaDialRotationMath.ClockwiseTopAngleToUnitVector(36f) * 90f, Vector2.zero, 18f, KanaDialDirection.Clockwise, 3f, 5f, 24f, 175f, 90f, 3.0f);
+        KanaDialUpdateStatus valid40 = gainJump.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(76f) * 90f, Vector2.zero, out _);
+        Assert(valid40 == KanaDialUpdateStatus.Dragging && Mathf.Abs(gainJump.CurrentRotationDeg - 120f) < 0.1f && Mathf.Abs(gainJump.CurrentHandRotationDeg - 40f) < 0.1f,
+            "Dial jump check evaluates raw hand delta (40deg) before applying gain=3.0 (120deg dial)");
+        KanaDialUpdateStatus bad110 = gainJump.UpdatePointer(KanaDialRotationMath.ClockwiseTopAngleToUnitVector(186f) * 90f, Vector2.zero, out _);
+        Assert(bad110 == KanaDialUpdateStatus.IgnoredAbnormalJump && Mathf.Abs(gainJump.CurrentRotationDeg - 120f) < 0.1f,
+            "Dial rejects raw hand jump >90deg even with gain=3.0");
+        Assert(gainJump.UpdatePointer(new Vector2(220f, 0f), Vector2.zero, out _) == KanaDialUpdateStatus.CancelledOutOfBounds,
+            "Dial with gain still cancels on clear outer exit");
+
+        // 20-7. Phase 3.1.1: F5/F6/F7ショートカット解決（単一押下・同時押し拒否・ラベル整形）とパネル可視領域クランプ
+        Assert(KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(true, false, false, out string mF5) && mF5 == "circle", "F5 resolves to circle");
+        Assert(KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(false, true, false, out string mF6) && mF6 == "sector", "F6 resolves to sector");
+        Assert(KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(false, false, true, out string mF7) && mF7 == "dial", "F7 resolves to dial");
+        Assert(!KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(true, true, false, out _), "Simultaneous F5+F6 is rejected");
+        Assert(!KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(false, false, false, out _), "No key down returns false");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("円形", KanaEvaluationShortcutFormatter.SwitchCircleKey, true) == "円形 [F5]", "Circle shortcut label [F5]");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("扇形", KanaEvaluationShortcutFormatter.SwitchSectorKey, true) == "扇形 [F6]", "Sector shortcut label [F6]");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("ダイヤル", KanaEvaluationShortcutFormatter.SwitchDialKey, true) == "ダイヤル [F7]", "Dial shortcut label [F7]");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("ダイヤル", KanaEvaluationShortcutFormatter.SwitchDialKey, false) == "ダイヤル", "Dial label omits [F7] when shortcuts disabled");
+
+        Rect camBounds = new Rect(-250f, -133f, 500f, 383f);
+        Vector2 clampedTopLeft = KanaPanelDragMath.ClampPanelPosition(
+            new Vector2(-400f, 400f), camBounds, new Vector2(-143f, -86f), new Vector2(143f, 20f), 6f);
+        Assert(clampedTopLeft.x - 143f >= camBounds.xMin + 5.9f && clampedTopLeft.y + 20f <= camBounds.yMax - 5.9f,
+            "Panel drag clamp keeps top-left corner inside visible camera bounds");
+        Vector2 clampedBottomRight = KanaPanelDragMath.ClampPanelPosition(
+            new Vector2(400f, -400f), camBounds, new Vector2(-143f, -86f), new Vector2(143f, 20f), 6f);
+        Assert(clampedBottomRight.x + 143f <= camBounds.xMax - 5.9f && clampedBottomRight.y - 86f >= camBounds.yMin + 5.9f,
+            "Panel drag clamp keeps bottom-right corner inside visible camera bounds");
     }
 }

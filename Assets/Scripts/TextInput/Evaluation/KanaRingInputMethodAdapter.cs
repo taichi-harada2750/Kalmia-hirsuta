@@ -188,9 +188,10 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
         string editRole = ringController != null ? ringController.EditHandRole.ToString() : "Unknown";
         string editSide = ringLayout != null ? ringLayout.EditPanelSide.ToString() : "Unknown";
         string dialDir = ringLayout != null ? ringLayout.DialDirection.ToString() : "Clockwise";
+        float dialGain = ringController != null ? ringController.DialRotationGain : 1.0f;
         float stopperDeg = ringLayout != null ? ringLayout.DialStopperAngleDeg : 18f;
         float dialTol = ringController != null ? ringController.DialArrivalToleranceDeg : 3f;
-        return $"{shape}|{inHand}|{rotHand}|{editRole}|{editSide}|{dialDir}|{stopperDeg:F1}|{dialTol:F1}";
+        return $"{shape}|{inHand}|{rotHand}|{editRole}|{editSide}|{dialDir}|{dialGain:F2}|{stopperDeg:F1}|{dialTol:F1}";
     }
 
     public KanaInputMethodMetadata CaptureMetadata()
@@ -232,6 +233,7 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
             coordinate_system = "KeyboardRect Local (World Space Canvas local units, non-metric)",
             sampling_method = "Per-frame KISManager.OnHandStateUpdated smoothed cursor position",
             dial_direction = ringLayout != null ? ringLayout.DialDirection.ToString() : KanaDialDirection.Clockwise.ToString(),
+            dial_rotation_gain = ringController != null ? ringController.DialRotationGain : 1.0f,
             dial_stopper_angle_deg = ringLayout != null ? ringLayout.DialStopperAngleDeg : 18f,
             dial_arrival_tolerance_deg = ringController != null ? ringController.DialArrivalToleranceDeg : 3f,
             dial_arrival_hysteresis_deg = ringController != null ? ringController.DialArrivalHysteresisDeg : 5f,

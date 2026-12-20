@@ -429,6 +429,7 @@ public class KanaTextInputEvaluationExporter
         sb.AppendLine("  },");
         sb.AppendLine("  \"dial_settings\": {");
         sb.AppendLine($"    \"direction\": \"{EscapeJson(metadata.dial_direction)}\",");
+        sb.AppendLine($"    \"rotation_gain\": {FormatDouble(metadata.dial_rotation_gain)},");
         sb.AppendLine($"    \"stopper_angle_deg\": {FormatDouble(metadata.dial_stopper_angle_deg)},");
         sb.AppendLine($"    \"arrival_tolerance_deg\": {FormatDouble(metadata.dial_arrival_tolerance_deg)},");
         sb.AppendLine($"    \"arrival_hysteresis_deg\": {FormatDouble(metadata.dial_arrival_hysteresis_deg)},");

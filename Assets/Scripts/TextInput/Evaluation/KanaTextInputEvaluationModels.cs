@@ -310,8 +310,9 @@ public class KanaInputMethodMetadata
     public bool use_live_cursor_transform;
     public string coordinate_system;
     public string sampling_method;
-    // Phase 3.0: Dial固有設定
+    // Phase 3.0 / 3.1: Dial固有設定
     public string dial_direction;
+    public float dial_rotation_gain;
     public float dial_stopper_angle_deg;
     public float dial_arrival_tolerance_deg;
     public float dial_arrival_hysteresis_deg;

@@ -212,9 +212,28 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
 
     private KanaEvaluationGestureState gestureState;
     private bool subscribed;
+    private bool suppressButtonInput;
 
     public int RegisteredButtonCount => registeredButtons.Count;
     public bool HasActiveGrab => gestureState.IsActive;
+
+    /// <summary>
+    /// 物理マウスによるパネルドラッグ中など、KISボタン確定を一時抑止しつつ
+    /// 背後のキーボード操作ブロックを維持するためのフラグです（Phase 3.1.1）。
+    /// </summary>
+    public bool SuppressButtonInput
+    {
+        get => suppressButtonInput;
+        set
+        {
+            if (suppressButtonInput != value)
+            {
+                suppressButtonInput = value;
+                if (suppressButtonInput)
+                    CancelActiveGestureAndVisuals();
+            }
+        }
+    }
 
     private void Awake()
     {
@@ -298,6 +317,9 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
         if (ShouldIgnoreHand(hand))
             return false;
 
+        if (suppressButtonInput)
+            return true;
+
         if (gestureState.IsActive && gestureState.OwnerHandId == (int)hand)
             return true;
 
@@ -321,7 +343,7 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
 
     private void HandleGrab(HandData data)
     {
-        if (!isActiveAndEnabled || overlayRoot == null || !overlayRoot.gameObject.activeInHierarchy)
+        if (!isActiveAndEnabled || suppressButtonInput || overlayRoot == null || !overlayRoot.gameObject.activeInHierarchy)
             return;
 
         if (ShouldIgnoreHand(data.hand) || !data.isTracked)

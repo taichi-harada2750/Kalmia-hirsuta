@@ -127,6 +127,9 @@ public struct KanaDialDragSession
     private float requiredRotationDeg;
     private float currentRotationDeg;
     private float peakRotationDeg;
+    private float rotationGain;
+    private float currentHandRotationDeg;
+    private float peakHandRotationDeg;
     private float stopperCwDeg;
     private KanaDialDirection direction;
     private float arrivalToleranceDeg;
@@ -145,6 +148,9 @@ public struct KanaDialDragSession
     public float RequiredRotationDeg => requiredRotationDeg;
     public float CurrentRotationDeg => currentRotationDeg;
     public float PeakRotationDeg => peakRotationDeg;
+    public float RotationGain => rotationGain;
+    public float CurrentHandRotationDeg => currentHandRotationDeg;
+    public float PeakHandRotationDeg => peakHandRotationDeg;
     public float StopperCwDeg => stopperCwDeg;
     public KanaDialDirection Direction => direction;
     public bool IsStopReached => isStopReached;
@@ -160,7 +166,10 @@ public struct KanaDialDragSession
         isActive = false;
         currentRotationDeg = 0f;
         peakRotationDeg = 0f;
+        currentHandRotationDeg = 0f;
+        peakHandRotationDeg = 0f;
         requiredRotationDeg = 0f;
+        rotationGain = 1.0f;
         hasLastPointerAngle = false;
         lastPointerCwDeg = 0f;
         isStopReached = false;
@@ -179,7 +188,8 @@ public struct KanaDialDragSession
         float hysteresisDeg = 5f,
         float minRadius = 24f,
         float maxRadius = 200f,
-        float maxAngleJumpDeg = 90f)
+        float maxAngleJumpDeg = 90f,
+        float dialRotationGain = 1.0f)
     {
         isActive = true;
         row = targetRow;
@@ -191,11 +201,14 @@ public struct KanaDialDragSession
         minValidRadius = Math.Max(1f, minRadius);
         maxValidRadius = Math.Max(minValidRadius + 10f, maxRadius);
         maxStepDegPerFrame = Math.Max(15f, maxAngleJumpDeg);
+        rotationGain = Math.Max(1.0f, Math.Min(3.0f, dialRotationGain));
 
         float rowScreenCw = KanaDialRotationMath.ComputeRowScreenCwAngleDeg(rowLocalCwDeg, baseRingAngleZ);
         requiredRotationDeg = KanaDialRotationMath.CalculateRequiredRotationDeg(rowScreenCw, stopperCwDeg, direction);
         currentRotationDeg = 0f;
         peakRotationDeg = 0f;
+        currentHandRotationDeg = 0f;
+        peakHandRotationDeg = 0f;
         isStopReached = false;
         everReachedStop = false;
 
@@ -247,7 +260,7 @@ public struct KanaDialDragSession
 
         float rawCwDelta = KanaDialRotationMath.DeltaAngleDeg(lastPointerCwDeg, currentCwDeg);
 
-        // 異常な座標ジャンプは無視（基準角も更新せず偽の回転量を積算しない）
+        // 異常な座標ジャンプ判定は倍率適用前の「手の実角度差」に対して行う
         if (Math.Abs(rawCwDelta) > maxStepDegPerFrame)
         {
             return KanaDialUpdateStatus.IgnoredAbnormalJump;
@@ -255,8 +268,14 @@ public struct KanaDialDragSession
 
         lastPointerCwDeg = currentCwDeg;
 
-        float signedProgressDelta = direction == KanaDialDirection.Clockwise ? rawCwDelta : -rawCwDelta;
-        float nextRotation = currentRotationDeg + signedProgressDelta;
+        float signedHandDelta = direction == KanaDialDirection.Clockwise ? rawCwDelta : -rawCwDelta;
+        currentHandRotationDeg += signedHandDelta;
+        if (currentHandRotationDeg > peakHandRotationDeg)
+            peakHandRotationDeg = currentHandRotationDeg;
+
+        // 有効な手の角度差へ倍率を掛けてダイヤル回転量を積算（クランプ・到達・逆戻りはダイヤル角基準）
+        float scaledDialDelta = signedHandDelta * rotationGain;
+        float nextRotation = currentRotationDeg + scaledDialDelta;
         if (nextRotation < 0f) nextRotation = 0f;
         if (nextRotation > requiredRotationDeg) nextRotation = requiredRotationDeg;
 

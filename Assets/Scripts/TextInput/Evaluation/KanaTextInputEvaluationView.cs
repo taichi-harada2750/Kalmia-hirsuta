@@ -11,8 +11,11 @@ using UnityEngine.UI;
 /// </summary>
 public static class KanaEvaluationShortcutFormatter
 {
-    public const KeyCode ToggleModeKey = KeyCode.F9;
+    public const KeyCode SwitchCircleKey = KeyCode.F5;
+    public const KeyCode SwitchSectorKey = KeyCode.F6;
+    public const KeyCode SwitchDialKey = KeyCode.F7;
     public const KeyCode PrimaryActionKey = KeyCode.F8;
+    public const KeyCode ToggleModeKey = KeyCode.F9;
     public const KeyCode AbortTrialKey = KeyCode.Escape;
 
     public static string FormatKeyName(KeyCode key)
@@ -33,6 +36,32 @@ public static class KanaEvaluationShortcutFormatter
         string keyText = FormatKeyName(shortcutKey);
         return string.IsNullOrEmpty(keyText) ? safeBase : $"{safeBase} [{keyText}]";
     }
+
+    /// <summary>
+    /// F5/F6/F7 の押下状態から単一の切替先方式IDを解決します。
+    /// 同時押し（2キー以上）や未押下時は多重切替を防ぐため false を返します。
+    /// </summary>
+    public static bool TryResolveSingleMethodShortcut(
+        bool circleKeyDown,
+        bool sectorKeyDown,
+        bool dialKeyDown,
+        out string methodId)
+    {
+        int count = (circleKeyDown ? 1 : 0) + (sectorKeyDown ? 1 : 0) + (dialKeyDown ? 1 : 0);
+        if (count != 1)
+        {
+            methodId = string.Empty;
+            return false;
+        }
+
+        if (circleKeyDown)
+            methodId = KanaRingInputMethodAdapter.MethodCircle;
+        else if (sectorKeyDown)
+            methodId = KanaRingInputMethodAdapter.MethodSector;
+        else
+            methodId = KanaRingInputMethodAdapter.MethodDial;
+        return true;
+    }
 }
 
 /// <summary>
@@ -48,6 +77,7 @@ public class KanaTextInputEvaluationView : MonoBehaviour
     [SerializeField] private KanaTextInputEvaluationController controller;
     [SerializeField] private KanaKeyboardPresenter keyboardPresenter;
     [SerializeField] private KanaEvaluationKISInputAdapter kisInputAdapter;
+    [SerializeField] private KanaTextInputModeSwitcherView modeSwitcherView;
     [SerializeField] private Canvas targetCanvas;
     [SerializeField] private TMP_FontAsset fontAsset;
 
@@ -174,8 +204,23 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             return;
         }
 
+        // 通常入力時の方式直接切替ショートカット（F5: 円形 / F6: 扇形 / F7: ダイヤル）
+        // 評価モードの早期returnより前に処理する（長押し多重切替・同時押し防止）
         if (!controller.IsEvaluationModeActive)
+        {
+            if (KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(
+                    Input.GetKeyDown(KanaEvaluationShortcutFormatter.SwitchCircleKey),
+                    Input.GetKeyDown(KanaEvaluationShortcutFormatter.SwitchSectorKey),
+                    Input.GetKeyDown(KanaEvaluationShortcutFormatter.SwitchDialKey),
+                    out string targetMethod))
+            {
+                if (modeSwitcherView != null)
+                    modeSwitcherView.TrySwitchMethod(targetMethod, out _);
+                else
+                    controller.TrySwitchMethodManually(targetMethod, out _);
+            }
             return;
+        }
 
         if (Input.GetKeyDown(KanaEvaluationShortcutFormatter.PrimaryActionKey))
         {
@@ -207,6 +252,8 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             kisInputAdapter = FindObjectOfType<KanaEvaluationKISInputAdapter>(true);
         if (kisInputAdapter == null)
             kisInputAdapter = gameObject.AddComponent<KanaEvaluationKISInputAdapter>();
+        if (modeSwitcherView == null)
+            modeSwitcherView = FindObjectOfType<KanaTextInputModeSwitcherView>(true);
         if (targetCanvas == null)
             targetCanvas = GetComponentInParent<Canvas>();
         if (targetCanvas == null && keyboardPresenter != null && keyboardPresenter.KeyboardRect != null)

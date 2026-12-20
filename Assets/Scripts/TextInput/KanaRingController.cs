@@ -102,7 +102,10 @@ public class KanaRingController : MonoBehaviour
     [Tooltip("全消去キーの誤操作防止用長押し時間（秒）。")]
     [SerializeField] private float clearAllHoldDuration = 0.8f;
 
-    [Header("Dial Mode Tuning (Phase 3.0)")]
+    [Header("Dial Mode Tuning (Phase 3.0 / 3.1)")]
+    [Tooltip("手の角度変化に対するダイヤル回転倍率（1.0〜3.0倍。旧互換値=1.0、試作用推奨値=2.0）。回転中は変更不可。")]
+    [Range(1.0f, 3.0f)]
+    [SerializeField] private float dialRotationGain = 2.0f;
     [Tooltip("ストッパー到達とみなす許容角（度）。")]
     [SerializeField] private float dialArrivalToleranceDeg = 3f;
     [Tooltip("一度到達した後に逆戻りして到達解除となる追加ヒステリシス角（度）。")]
@@ -222,6 +225,7 @@ public class KanaRingController : MonoBehaviour
     public KanaSubRingHitResult CurrentSubRingHit => currentSubRingHit;
     public float SubRingCandidateHysteresis => subRingCandidateHysteresis;
     public float SubRingCancelOuterMargin => subRingCancelOuterMargin;
+    public float DialRotationGain => Mathf.Clamp(dialRotationGain, 1.0f, 3.0f);
     public float DialArrivalToleranceDeg => dialArrivalToleranceDeg;
     public float DialArrivalHysteresisDeg => dialArrivalHysteresisDeg;
     public float DialReturnDuration => dialReturnDuration;
@@ -236,6 +240,18 @@ public class KanaRingController : MonoBehaviour
     public bool IsIdleForModeSwitch()
     {
         return CanChangeHandRolesNow();
+    }
+
+    /// <summary>
+    /// ダイヤル回転倍率（1.0〜3.0倍）を設定します。回転中・入力途中・復帰中は変更を拒否します（Phase 3.1）。
+    /// </summary>
+    public bool SetDialRotationGain(float gain)
+    {
+        if (!IsIdleForModeSwitch())
+            return false;
+
+        dialRotationGain = Mathf.Clamp(gain, 1.0f, 3.0f);
+        return true;
     }
 
     /// <summary>
@@ -858,10 +874,13 @@ public class KanaRingController : MonoBehaviour
                         double dragSec = Math.Max(0.0, Time.realtimeSinceStartupAsDouble - dialDragStartRealtime);
                         string detail = string.Format(
                             System.Globalization.CultureInfo.InvariantCulture,
-                            "required_deg={0:F2};actual_deg={1:F2};peak_deg={2:F2};drag_sec={3:F4}",
+                            "required_deg={0:F2};dial_actual_deg={1:F2};dial_peak_deg={2:F2};hand_actual_deg={3:F2};hand_peak_deg={4:F2};gain={5:F2};drag_sec={6:F4}",
                             dialSession.RequiredRotationDeg,
                             dialSession.CurrentRotationDeg,
                             dialSession.PeakRotationDeg,
+                            dialSession.CurrentHandRotationDeg,
+                            dialSession.PeakHandRotationDeg,
+                            dialSession.RotationGain,
                             dragSec);
                         EmitRowSelected(confirmedRow.Value, opId, detail);
                         PlaySE(confirmSEKey);
@@ -1979,6 +1998,7 @@ public class KanaRingController : MonoBehaviour
         KanaDialDirection dir = ringLayout != null ? ringLayout.DialDirection : KanaDialDirection.Clockwise;
         float outerLimit = (ringLayout != null ? (ringLayout.MainRingRadius + ringLayout.RowKeyDiameter * 0.5f) : 112f) + Mathf.Max(10f, dialOuterCancelMargin);
 
+        float appliedGain = DialRotationGain;
         dialSession.Begin(
             row,
             rowLocalCw,
@@ -1991,7 +2011,8 @@ public class KanaRingController : MonoBehaviour
             dialArrivalHysteresisDeg,
             dialCenterDeadRadius,
             outerLimit,
-            dialMaxAngleJumpPerFrameDeg);
+            dialMaxAngleJumpPerFrameDeg,
+            appliedGain);
 
         dialDragStartRealtime = Time.realtimeSinceStartupAsDouble;
         dialReturnOpenSubRing = false;
@@ -2003,10 +2024,11 @@ public class KanaRingController : MonoBehaviour
 
         string detail = string.Format(
             System.Globalization.CultureInfo.InvariantCulture,
-            "required_deg={0:F2};stopper_deg={1:F2};dir={2}",
+            "required_deg={0:F2};stopper_deg={1:F2};dir={2};gain={3:F2}",
             dialSession.RequiredRotationDeg,
             stopperAngle,
-            dir);
+            dir,
+            appliedGain);
         EmitMethodCustom(row.ToString(), opId, "dial_drag_started", detail);
         LogDiag($"Op#{opId} DialDragging started: row={row}, {detail}");
     }
