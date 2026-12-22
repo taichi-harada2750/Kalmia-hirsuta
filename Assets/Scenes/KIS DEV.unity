@@ -10292,7 +10292,7 @@ MonoBehaviour:
   controller: {fileID: 658534103}
   keyboardPresenter: {fileID: 294972642}
   kisInputAdapter: {fileID: 658534104}
-  modeSwitcherView: {fileID: 0}
+  modeSwitcherView: {fileID: 483845346}
   targetCanvas: {fileID: 2261146974717284116}
   fontAsset: {fileID: 0}
   showModeToggleButton: 1
