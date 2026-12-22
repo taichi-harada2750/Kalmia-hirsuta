@@ -75,8 +75,11 @@ namespace KIS.Core
 
         void Update()
         {
-            foreach (var provider in inputProviders)
+            for (int i = 0; i < inputProviders.Count; i++)
             {
+                IInputProvider provider = inputProviders[i];
+                if (provider is Behaviour behaviour && !behaviour.isActiveAndEnabled)
+                    continue;
                 provider.UpdateProvider();
             }
 
@@ -96,8 +99,8 @@ namespace KIS.Core
             IntentInterpreter.Process(leftIntent, left);
             PublishHandState(KISHand.Left, left, leftGestureRecognizer);
 
-            // Mouse (Third Hand)
-            HandData mouse = new HandData(pointerManager.MousePos, Vector3.zero,
+            // Mouse (Third Hand) - 速度を保持し、未平滑の正確な座標を配信する
+            HandData mouse = new HandData(pointerManager.MousePos, pointerManager.MouseVelocity,
                 pointerManager.MouseGrab, Time.time, KISHand.Mouse, pointerManager.MouseTracked);
             IntentType mouseIntent = mouseGestureRecognizer.Recognize(mouse, hoverPosition);
             IntentInterpreter.Process(mouseIntent, mouse);
@@ -152,7 +155,7 @@ namespace KIS.Core
 
         private void OnMouseUpdated(HandData data)
         {
-            pointerManager.UpdateMouse(data.position, data.isGrabbing, data.isTracked);
+            pointerManager.UpdateMouse(data.position, data.velocity, data.isGrabbing, data.isTracked);
         }
     }
 }

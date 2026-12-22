@@ -152,18 +152,8 @@ public class SummonTrigger : MonoBehaviour
             }
             else if (hoveringHand == "Mouse")
             {
-                isGrabbing = Input.GetMouseButton(0);
-                if (Camera.main != null)
-                {
-                    float depth = Mathf.Abs(Camera.main.transform.position.z);
-                    Vector3 mouseScreenPos = new Vector3(Input.mousePosition.x, Input.mousePosition.y, depth);
-                    currentPos = Camera.main.ScreenToWorldPoint(mouseScreenPos);
-                    currentPos.z = 0f;
-                }
-                else
-                {
-                    currentPos = Input.mousePosition;
-                }
+                // MouseはKISのOnGrabDetected経路に一元化し、標準UI捕捉の貫通や二重発火を防ぐ
+                return;
             }
 
             if (isGrabbing)

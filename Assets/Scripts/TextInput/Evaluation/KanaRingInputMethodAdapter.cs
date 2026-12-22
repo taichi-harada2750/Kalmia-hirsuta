@@ -36,6 +36,20 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
     }
     public IReadOnlyList<string> AvailableMethodIds => SupportedMethods;
     public bool CanSwitchMethodNow => ringController == null || ringController.IsIdleForModeSwitch();
+    public KanaInputDeviceMode InputDeviceMode =>
+        ringController != null ? ringController.InputDeviceMode : KanaInputDeviceMode.Hand;
+
+    public bool TrySetInputDeviceMode(KanaInputDeviceMode mode, out string failureReason)
+    {
+        ResolveReferences();
+        if (ringController == null)
+        {
+            failureReason = "KanaRingController が見つかりません。";
+            return false;
+        }
+
+        return ringController.TrySetInputDeviceMode(mode, out failureReason);
+    }
 
     public event Action<KanaInputMethodObservation> OnObservationEvent;
     public event Action<KanaHandTrackingSample> OnHandSampleObserved;
@@ -183,6 +197,7 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
     {
         ResolveReferences();
         string shape = ResolveMethodId();
+        string deviceMode = ringController != null ? ringController.InputDeviceMode.ToString() : KanaInputDeviceMode.Hand.ToString();
         string inHand = ringController != null ? ringController.EffectiveInputHand.ToString() : "Unknown";
         string rotHand = ringController != null ? ringController.EffectiveRotationHand.ToString() : "Unknown";
         string editRole = ringController != null ? ringController.EditHandRole.ToString() : "Unknown";
@@ -191,7 +206,7 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
         float dialGain = ringController != null ? ringController.DialRotationGain : 1.0f;
         float stopperDeg = ringLayout != null ? ringLayout.DialStopperAngleDeg : 18f;
         float dialTol = ringController != null ? ringController.DialArrivalToleranceDeg : 3f;
-        return $"{shape}|{inHand}|{rotHand}|{editRole}|{editSide}|{dialDir}|{dialGain:F2}|{stopperDeg:F1}|{dialTol:F1}";
+        return $"{shape}|{deviceMode}|{inHand}|{rotHand}|{editRole}|{editSide}|{dialDir}|{dialGain:F2}|{stopperDeg:F1}|{dialTol:F1}";
     }
 
     public KanaInputMethodMetadata CaptureMetadata()
@@ -209,6 +224,7 @@ public class KanaRingInputMethodAdapter : MonoBehaviour, IKanaInputMethodAdapter
             active_method_id = ResolveMethodId(),
             active_method_display_name = DisplayName,
             available_methods = SupportedMethods,
+            input_device_mode = InputDeviceMode.ToString(),
             input_hand = ringController != null ? ringController.EffectiveInputHand.ToString() : string.Empty,
             aux_hand = ringController != null ? ringController.EffectiveRotationHand.ToString() : string.Empty,
             edit_hand_role = ringController != null ? ringController.EditHandRole.ToString() : string.Empty,

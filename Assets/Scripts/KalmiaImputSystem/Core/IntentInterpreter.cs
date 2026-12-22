@@ -8,17 +8,17 @@ namespace KIS.Core
     /// </summary>
     public class IntentInterpreter
     {
+        public bool EnableDebugLog { get; set; } = false;
         public event Action<IntentType, HandData> OnIntentDetected;
 
         public void Process(IntentType intent, HandData handData)
         {
             if (intent != IntentType.None)
             {
-                Debug.Log($"[KIS] インテントを検出: {intent}");
+                if (EnableDebugLog)
+                    Debug.Log($"[KIS] インテントを検出: {intent} ({handData.hand})");
                 OnIntentDetected?.Invoke(intent, handData);
             }
         }
-
-
     }
 }

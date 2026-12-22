@@ -5,12 +5,14 @@ using System.Text;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using KIS.Core;
 
 /// <summary>
-/// 評価UIのショートカット定義とボタンラベル整形を一元管理します（表示と実動作の単一ソース）。
+/// 評価UI・入力設定パネルのショートカット定義とボタンラベル整形を一元管理します（表示と実動作の単一ソース）。
 /// </summary>
 public static class KanaEvaluationShortcutFormatter
 {
+    public const KeyCode ToggleInputSettingsKey = KeyCode.F4;
     public const KeyCode SwitchCircleKey = KeyCode.F5;
     public const KeyCode SwitchSectorKey = KeyCode.F6;
     public const KeyCode SwitchDialKey = KeyCode.F7;
@@ -345,6 +347,17 @@ public class KanaTextInputEvaluationView : MonoBehaviour
             kisInputAdapter.RegisterBlockingPanel(trialBar.GetComponent<RectTransform>());
             kisInputAdapter.RegisterBlockingPanel(summaryPanel.GetComponent<RectTransform>());
         }
+
+        // 標準EventSystem経由のマウスクリックが評価パネル背景から背後KISへ貫通しないようにする
+        EnsureMouseBlockSurface(setupPanel);
+        EnsureMouseBlockSurface(trialBar);
+        EnsureMouseBlockSurface(summaryPanel);
+    }
+
+    private static void EnsureMouseBlockSurface(GameObject panel)
+    {
+        if (panel != null && panel.GetComponent<KISStandardUIMouseBlockSurface>() == null)
+            panel.AddComponent<KISStandardUIMouseBlockSurface>();
     }
 
     private void BuildModeToggleButton()

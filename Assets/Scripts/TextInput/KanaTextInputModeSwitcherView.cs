@@ -4,9 +4,10 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
+using KIS.Core;
 
 /// <summary>
-/// 通常入力用設定パネルのドラッグ移動・カメラ可視領域クランプの純粋幾何計算です（Phase 3.1.1）。
+/// 通常入力用設定パネルのドラッグ移動・カメラ可視領域クランプの純粋幾何計算です（Phase 3.1.1 / 3.2）。
 /// </summary>
 public static class KanaPanelDragMath
 {
@@ -36,10 +37,10 @@ public static class KanaPanelDragMath
 }
 
 /// <summary>
-/// 実験者が物理マウスで設定パネル自体をドラッグ移動するためのハンドルです（KIS非依存）。
+/// 展示運用者・実験者が物理マウスで設定パネル自体をドラッグ移動するためのハンドルです（KIS非依存）。
 /// World Space Canvas の実描画カメラと親 RectTransform を使って座標変換します。
 /// </summary>
-public class KanaPanelDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandler, IEndDragHandler
+public class KanaPanelDragHandle : MonoBehaviour, IPointerDownHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
 {
     private RectTransform targetPanel;
     private RectTransform parentRect;
@@ -65,8 +66,21 @@ public class KanaPanelDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandle
         onDragStateChanged = dragStateCallback;
     }
 
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        if (eventData == null || eventData.button != PointerEventData.InputButton.Left)
+            return;
+        if (targetPanel == null || parentRect == null)
+            return;
+
+        if (TryScreenToParentLocal(eventData, out Vector2 pointerLocal))
+            dragPointerOffset = targetPanel.anchoredPosition - pointerLocal;
+    }
+
     public void OnBeginDrag(PointerEventData eventData)
     {
+        if (eventData != null && eventData.button != PointerEventData.InputButton.Left)
+            return;
         if (targetPanel == null || parentRect == null)
             return;
 
@@ -127,12 +141,11 @@ public class KanaPanelDragHandle : MonoBehaviour, IBeginDragHandler, IDragHandle
 }
 
 /// <summary>
-/// 通常文字入力中に円形（Circle）/ 扇形（Sector）/ ダイヤル（Dial）および
-/// Dial選択時の回転倍率（1.0〜3.0倍）を安全に切り替えられる小型ゲーム内設定パネルです（Phase 3.1 / 3.1.1）。
-/// ・KanaEvaluationKISInputAdapter を流用し、KISジェスチャー・マウス両方に対応します。
-/// ・専用ハンドルから物理マウスでパネル自体をドラッグ移動でき、カメラ可視領域へクランプ・初期位置復帰できます。
-/// ・F5/F6/F7 のショートカット表示・処理を KanaEvaluationShortcutFormatter と一元化します。
-/// ・切替時に既存文字列・手役割・キー寸法・各方式の設定を破壊しません。
+/// 展示運用向けの小型入力設定パネルです（Phase 3.1 / 3.1.1 / 3.2）。
+/// ・既定は折りたたみ表示とし、画面端に小さな『入力設定 [F4]』ボタンのみ表示します。
+/// ・展開時に方式（円形/扇形/ダイヤル）、Dial倍率（1.0〜3.0倍）、入力デバイス（手/マウス）、初期位置リセットを提供します。
+/// ・物理マウスで見出しをドラッグ移動でき、カメラ角度・解像度・開閉変化時にも可視領域へ自動クランプします。
+/// ・非表示パネルはRaycastおよびKISブロッキング領域を自動で無効化します。
 /// </summary>
 public class KanaTextInputModeSwitcherView : MonoBehaviour
 {
@@ -149,28 +162,42 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
     [SerializeField] private TMP_FontAsset fontAsset;
 
     [Header("Layout & Shortcuts (Canvas Local Units)")]
-    [Tooltip("通常入力時の小型方式切替パネルの初期配置座標。")]
+    [Tooltip("通常入力時の入力設定パネル（展開時）の初期配置座標。")]
     [SerializeField] private Vector2 panelPosition = new Vector2(-132f, 224f);
+    [Tooltip("折りたたみ時の『入力設定 [F4]』ボタン初期配置座標（画面端へクランプ）。")]
+    [SerializeField] private Vector2 collapsedButtonPosition = new Vector2(-180f, 230f);
     [Tooltip("カメラ可視領域境界からのクランプ余白（Canvasローカル単位）。")]
     [SerializeField] private float visibleBoundsMargin = 6f;
     [SerializeField] private bool showSwitcherInNormalMode = true;
-    [Tooltip("評価UIが存在しない環境でのF5/F6/F7ショートカット有効設定（評価UIが存在する場合はその設定に同期）。")]
+    [Tooltip("起動時にパネルを展開状態にするか（展示向け既定: OFF = 折りたたみ）。")]
+    [SerializeField] private bool startExpanded = false;
+    [Tooltip("評価UIが存在しない環境でのショートカット有効設定（評価UIが存在する場合はその設定に同期）。")]
     [SerializeField] private bool enableMethodHotkeys = true;
 
     private static readonly Color ActiveButtonColor = new Color(0.18f, 0.54f, 0.78f, 0.96f);
     private static readonly Color InactiveButtonColor = new Color(0.22f, 0.26f, 0.34f, 0.92f);
     private static readonly Color ActiveGainColor = new Color(0.18f, 0.58f, 0.36f, 0.96f);
+    private static readonly Color ActiveDeviceColor = new Color(0.56f, 0.38f, 0.16f, 0.96f);
     private static readonly Color HandleBgColor = new Color(0.16f, 0.20f, 0.28f, 0.96f);
+    private static readonly Color CollapsedButtonColor = new Color(0.18f, 0.24f, 0.34f, 0.92f);
 
     private const float PanelWidth = 286f;
-    private const float HandleHeight = 20f;
+    private const float HandleHeight = 22f;
     private const float ModeRowHeight = 46f;
+    private const float DeviceRowHeight = 28f;
     private const float GainRowHeight = 26f;
+    private static readonly Vector2 CollapsedButtonSize = new Vector2(118f, 28f);
 
     private RectTransform overlayRoot;
+    private RectTransform collapsedButtonRect;
+    private Button collapsedToggleButton;
+    private TMP_Text collapsedToggleLabel;
+
     private RectTransform panelGroupRect;
     private GameObject modePanel;
+    private GameObject devicePanel;
     private GameObject gainPanel;
+    private TMP_Text handleTitleText;
     private TMP_Text currentModeText;
     private TMP_Text statusNoticeText;
     private KanaPanelDragHandle dragHandle;
@@ -185,22 +212,42 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
     private TMP_Text dialLabel;
     private Image dialImage;
     private Button resetPosButton;
+    private Button collapseButton;
+
+    private Button handDeviceButton;
+    private Image handDeviceImage;
+    private Button mouseDeviceButton;
+    private Image mouseDeviceImage;
 
     private readonly Button[] gainButtons = new Button[GainPresets.Length];
     private readonly Image[] gainImages = new Image[GainPresets.Length];
 
     private bool uiBuilt;
+    private bool isExpanded;
+    private bool isCompletelyHidden;
     private bool isDraggingPanel;
     private float noticeClearRealtime;
     private string statusNotice = string.Empty;
     private string lastRenderedMethod = string.Empty;
+    private KanaInputDeviceMode lastRenderedDevice = KanaInputDeviceMode.Hand;
     private float lastRenderedGain = -1f;
     private bool lastRenderedInteractable = true;
     private bool lastRenderedVisible = true;
+    private bool lastRenderedExpanded = false;
     private bool lastRenderedHotkeys = true;
+
+    private int lastScreenWidth;
+    private int lastScreenHeight;
+    private Vector3 lastCameraPos;
+    private Quaternion lastCameraRot;
+    private float lastCameraFovOrSize;
+
+    public bool IsExpanded => isExpanded;
+    public bool IsCompletelyHidden => isCompletelyHidden;
 
     private void Awake()
     {
+        isExpanded = startExpanded;
         ResolveReferences();
     }
 
@@ -210,6 +257,8 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
         EnsureUiBuilt();
         if (evaluationController != null)
             evaluationController.OnStateChanged += RefreshView;
+        CaptureViewportSnapshot();
+        ClampAllToVisibleBounds();
         RefreshView();
     }
 
@@ -227,10 +276,21 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
         if (!uiBuilt)
             return;
 
+        bool inEvaluation = evaluationController != null && evaluationController.IsEvaluationModeActive;
+
+        // F4: 入力設定パネルの展開/折りたたみ（通常入力モード時）
+        if (!inEvaluation && AreHotkeysEnabled() &&
+            Input.GetKeyDown(KanaEvaluationShortcutFormatter.ToggleInputSettingsKey))
+        {
+            if (isCompletelyHidden)
+                SetCompletelyHidden(false);
+            ToggleExpanded();
+        }
+
         // 評価UIが非存在・非アクティブの場合のみ、スタンドアロンでF5/F6/F7を処理（重複発火防止）
         if ((evaluationView == null || !evaluationView.isActiveAndEnabled) &&
             AreHotkeysEnabled() &&
-            (evaluationController == null || !evaluationController.IsEvaluationModeActive))
+            !inEvaluation)
         {
             if (KanaEvaluationShortcutFormatter.TryResolveSingleMethodShortcut(
                     Input.GetKeyDown(KanaEvaluationShortcutFormatter.SwitchCircleKey),
@@ -249,20 +309,58 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
                 statusNoticeText.text = string.Empty;
         }
 
+        if (HasViewportOrCameraChanged())
+        {
+            CaptureViewportSnapshot();
+            ClampAllToVisibleBounds();
+        }
+
         bool visible = ShouldBeVisible();
         bool interactable = CanSwitchNow();
         string method = GetCurrentMethodId();
+        KanaInputDeviceMode deviceMode = GetCurrentInputDeviceMode();
         float gain = ringController != null ? ringController.DialRotationGain : 1.0f;
         bool hotkeys = AreHotkeysEnabled();
 
         if (visible != lastRenderedVisible ||
+            isExpanded != lastRenderedExpanded ||
             interactable != lastRenderedInteractable ||
             hotkeys != lastRenderedHotkeys ||
+            deviceMode != lastRenderedDevice ||
             !string.Equals(method, lastRenderedMethod, StringComparison.Ordinal) ||
             Mathf.Abs(gain - lastRenderedGain) > 0.01f)
         {
             RefreshView();
         }
+    }
+
+    public void ToggleExpanded()
+    {
+        SetExpanded(!isExpanded);
+    }
+
+    public void SetExpanded(bool expanded)
+    {
+        if (isExpanded == expanded)
+            return;
+
+        isExpanded = expanded;
+        if (!isExpanded && isDraggingPanel)
+            HandlePanelDragStateChanged(false);
+
+        RefreshView();
+        ClampAllToVisibleBounds();
+    }
+
+    public void SetCompletelyHidden(bool hidden)
+    {
+        if (isCompletelyHidden == hidden)
+            return;
+
+        isCompletelyHidden = hidden;
+        if (isCompletelyHidden && isDraggingPanel)
+            HandlePanelDragStateChanged(false);
+        RefreshView();
     }
 
     /// <summary>
@@ -303,7 +401,6 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             return false;
         }
 
-        // 既に選択中の方式は何もしない
         if (string.Equals(GetCurrentMethodId(), methodId, StringComparison.OrdinalIgnoreCase))
             return false;
 
@@ -314,7 +411,6 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             return false;
         }
 
-        // 評価コントローラが存在する場合は既存の統一経路（TrySwitchMethodManually）を経由
         if (evaluationController != null)
         {
             bool switched = evaluationController.TrySwitchMethodManually(methodId, out failureReason);
@@ -323,10 +419,10 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             else if (switched)
                 ClearNotice();
             RefreshView();
+            ClampAllToVisibleBounds();
             return switched;
         }
 
-        // 評価コントローラ未使用時のフォールバック
         if (!CanSwitchNow())
         {
             failureReason = "入力操作中または復帰中のため方式を切り替えられません。";
@@ -367,7 +463,54 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
 
         ClearNotice();
         RefreshView();
+        ClampAllToVisibleBounds();
         return true;
+    }
+
+    /// <summary>
+    /// 入力デバイス（手 / マウス）を安全に切り替えます（Phase 3.2）。
+    /// </summary>
+    public bool TrySwitchInputDevice(KanaInputDeviceMode mode, out string failureReason)
+    {
+        failureReason = string.Empty;
+        ResolveReferences();
+
+        if (GetCurrentInputDeviceMode() == mode)
+            return false;
+
+        if (isDraggingPanel)
+        {
+            failureReason = "パネル移動中は入力デバイスを切り替えられません。";
+            ShowNotice(failureReason);
+            return false;
+        }
+
+        if (evaluationController != null)
+        {
+            bool switched = evaluationController.TrySwitchInputDeviceManually(mode, out failureReason);
+            if (!switched && !string.IsNullOrEmpty(failureReason))
+                ShowNotice(failureReason);
+            else if (switched)
+                ClearNotice();
+            RefreshView();
+            return switched;
+        }
+
+        if (ringController == null)
+        {
+            failureReason = "KanaRingController が見つかりません。";
+            ShowNotice(failureReason);
+            return false;
+        }
+
+        bool ok = ringController.TrySetInputDeviceMode(mode, out failureReason);
+        if (!ok && !string.IsNullOrEmpty(failureReason))
+            ShowNotice(failureReason);
+        else if (ok)
+            ClearNotice();
+
+        RefreshView();
+        return ok;
     }
 
     /// <summary>
@@ -413,6 +556,11 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
         return KanaRingInputMethodAdapter.MethodCircle;
     }
 
+    public KanaInputDeviceMode GetCurrentInputDeviceMode()
+    {
+        return ringController != null ? ringController.InputDeviceMode : KanaInputDeviceMode.Hand;
+    }
+
     private bool AreHotkeysEnabled()
     {
         if (evaluationView != null)
@@ -422,7 +570,7 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
 
     private bool ShouldBeVisible()
     {
-        if (!showSwitcherInNormalMode)
+        if (!showSwitcherInNormalMode || isCompletelyHidden)
             return false;
 
         if (evaluationController != null && evaluationController.IsEvaluationModeActive)
@@ -437,25 +585,48 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             return;
 
         bool visible = ShouldBeVisible();
+        bool showExpanded = visible && isExpanded;
+        bool showCollapsed = visible && !isExpanded;
         bool interactable = CanSwitchNow();
         string method = GetCurrentMethodId();
+        KanaInputDeviceMode deviceMode = GetCurrentInputDeviceMode();
         bool isDial = string.Equals(method, KanaRingInputMethodAdapter.MethodDial, StringComparison.Ordinal);
         float gain = ringController != null ? ringController.DialRotationGain : 1.0f;
         bool hotkeys = AreHotkeysEnabled();
 
         lastRenderedVisible = visible;
+        lastRenderedExpanded = isExpanded;
         lastRenderedInteractable = interactable;
         lastRenderedMethod = method;
+        lastRenderedDevice = deviceMode;
         lastRenderedGain = gain;
         lastRenderedHotkeys = hotkeys;
 
+        if (collapsedButtonRect != null)
+            collapsedButtonRect.gameObject.SetActive(showCollapsed);
         if (panelGroupRect != null)
-            panelGroupRect.gameObject.SetActive(visible);
+            panelGroupRect.gameObject.SetActive(showExpanded);
         if (gainPanel != null)
-            gainPanel.SetActive(visible && isDial);
+            gainPanel.SetActive(showExpanded && isDial);
 
-        if (!visible)
+        if (collapsedToggleLabel != null)
+        {
+            collapsedToggleLabel.text = KanaEvaluationShortcutFormatter.FormatLabel(
+                "入力設定",
+                KanaEvaluationShortcutFormatter.ToggleInputSettingsKey,
+                hotkeys);
+        }
+
+        if (!showExpanded)
             return;
+
+        if (handleTitleText != null)
+        {
+            handleTitleText.text = KanaEvaluationShortcutFormatter.FormatLabel(
+                "≡ 入力設定",
+                KanaEvaluationShortcutFormatter.ToggleInputSettingsKey,
+                hotkeys);
+        }
 
         if (circleLabel != null)
             circleLabel.text = KanaEvaluationShortcutFormatter.FormatLabel("円形", KanaEvaluationShortcutFormatter.SwitchCircleKey, hotkeys);
@@ -466,18 +637,32 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
 
         if (currentModeText != null)
         {
-            string label = isDial
-                ? $"方式: ダイヤル ({gain.ToString("F1", CultureInfo.InvariantCulture)}x)"
-                : method == KanaRingInputMethodAdapter.MethodSector ? "方式: 扇形" : "方式: 円形";
-            currentModeText.text = interactable ? label : label + " [操作中]";
+            string devLabel = deviceMode == KanaInputDeviceMode.Mouse ? "マウス" : "手";
+            string methodLabel = isDial
+                ? $"ダイヤル({gain.ToString("F1", CultureInfo.InvariantCulture)}x)"
+                : method == KanaRingInputMethodAdapter.MethodSector ? "扇形" : "円形";
+            string text = $"{methodLabel} / {devLabel}";
+            currentModeText.text = interactable ? text : text + " [操作中]";
         }
 
         UpdateModeButtonVisual(circleButton, circleImage, method == KanaRingInputMethodAdapter.MethodCircle, interactable);
         UpdateModeButtonVisual(sectorButton, sectorImage, method == KanaRingInputMethodAdapter.MethodSector, interactable);
         UpdateModeButtonVisual(dialButton, dialImage, isDial, interactable);
 
+        if (handDeviceButton != null)
+            handDeviceButton.interactable = interactable;
+        if (handDeviceImage != null)
+            handDeviceImage.color = deviceMode == KanaInputDeviceMode.Hand ? ActiveDeviceColor : InactiveButtonColor;
+
+        if (mouseDeviceButton != null)
+            mouseDeviceButton.interactable = interactable;
+        if (mouseDeviceImage != null)
+            mouseDeviceImage.color = deviceMode == KanaInputDeviceMode.Mouse ? ActiveDeviceColor : InactiveButtonColor;
+
         if (resetPosButton != null)
             resetPosButton.interactable = !isDraggingPanel;
+        if (collapseButton != null)
+            collapseButton.interactable = !isDraggingPanel;
 
         if (isDial)
         {
@@ -492,6 +677,32 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
         }
     }
 
+    private void ClampAllToVisibleBounds()
+    {
+        if (collapsedButtonRect != null)
+            collapsedButtonRect.anchoredPosition = ClampCollapsedButtonPosition(collapsedButtonRect.anchoredPosition);
+        if (panelGroupRect != null)
+            panelGroupRect.anchoredPosition = ClampPanelAnchoredPosition(panelGroupRect.anchoredPosition);
+    }
+
+    private Vector2 ClampCollapsedButtonPosition(Vector2 desiredPos)
+    {
+        if (overlayRoot == null)
+            return desiredPos;
+
+        Rect visibleBounds;
+        if (keyboardPresenter == null || !keyboardPresenter.TryGetVisibleBoundsInRect(overlayRoot, out visibleBounds))
+            visibleBounds = overlayRoot.rect;
+
+        Vector2 half = CollapsedButtonSize * 0.5f;
+        return KanaPanelDragMath.ClampPanelPosition(
+            desiredPos,
+            visibleBounds,
+            -half,
+            half,
+            visibleBoundsMargin);
+    }
+
     private Vector2 ClampPanelAnchoredPosition(Vector2 desiredPos)
     {
         if (overlayRoot == null)
@@ -503,8 +714,8 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
 
         bool isDial = gainPanel != null && gainPanel.activeSelf;
         float halfW = PanelWidth * 0.5f;
-        float topExtent = HandleHeight * 0.5f + 10f;
-        float bottomExtent = -(ModeRowHeight + (isDial ? GainRowHeight + 4f : 0f) + 14f);
+        float topExtent = HandleHeight * 0.5f + 4f;
+        float bottomExtent = -(HandleHeight * 0.5f + ModeRowHeight + DeviceRowHeight + (isDial ? GainRowHeight + 4f : 0f) + 8f);
 
         return KanaPanelDragMath.ClampPanelPosition(
             desiredPos,
@@ -512,6 +723,41 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             new Vector2(-halfW, bottomExtent),
             new Vector2(halfW, topExtent),
             visibleBoundsMargin);
+    }
+
+    private bool HasViewportOrCameraChanged()
+    {
+        if (Screen.width != lastScreenWidth || Screen.height != lastScreenHeight)
+            return true;
+
+        Camera cam = ResolveActiveCamera();
+        if (cam == null)
+            return false;
+
+        float fovOrSize = cam.orthographic ? cam.orthographicSize : cam.fieldOfView;
+        return (cam.transform.position - lastCameraPos).sqrMagnitude > 0.0001f ||
+               Quaternion.Angle(cam.transform.rotation, lastCameraRot) > 0.01f ||
+               Mathf.Abs(fovOrSize - lastCameraFovOrSize) > 0.01f;
+    }
+
+    private void CaptureViewportSnapshot()
+    {
+        lastScreenWidth = Screen.width;
+        lastScreenHeight = Screen.height;
+        Camera cam = ResolveActiveCamera();
+        if (cam != null)
+        {
+            lastCameraPos = cam.transform.position;
+            lastCameraRot = cam.transform.rotation;
+            lastCameraFovOrSize = cam.orthographic ? cam.orthographicSize : cam.fieldOfView;
+        }
+    }
+
+    private Camera ResolveActiveCamera()
+    {
+        if (targetCanvas != null && targetCanvas.worldCamera != null)
+            return targetCanvas.worldCamera;
+        return Camera.main;
     }
 
     private void HandlePanelDragStateChanged(bool dragging)
@@ -570,7 +816,21 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             kisInputAdapter.ClearBlockingPanels();
         }
 
-        // パネル全体を1つの移動コンテナへ格納（ドラッグ移動で文字盤・評価UIは動かさない）
+        // 折りたたみ時の小さな画面端ボタン（既定表示）
+        collapsedToggleButton = CreateButton(
+            overlayRoot,
+            "BtnOpenInputSettings",
+            KanaEvaluationShortcutFormatter.FormatLabel("入力設定", KanaEvaluationShortcutFormatter.ToggleInputSettingsKey, AreHotkeysEnabled()),
+            collapsedButtonPosition,
+            CollapsedButtonSize,
+            CollapsedButtonColor,
+            11f,
+            () => SetExpanded(true));
+        collapsedButtonRect = collapsedToggleButton.GetComponent<RectTransform>();
+        collapsedToggleLabel = collapsedToggleButton.GetComponentInChildren<TMP_Text>(true);
+        EnsureMouseBlockSurface(collapsedToggleButton.gameObject);
+
+        // パネル全体を1つの移動コンテナへ格納（ドラッグ移動で文字盤・評価UI・手カーソルは動かさない）
         GameObject groupObj = new GameObject("ModeSwitcherPanelGroup", typeof(RectTransform));
         groupObj.layer = targetCanvas.gameObject.layer;
         groupObj.transform.SetParent(overlayRoot, false);
@@ -582,19 +842,23 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
         panelGroupRect.sizeDelta = new Vector2(PanelWidth, HandleHeight);
         panelGroupRect.localScale = Vector3.one;
 
-        // 0. 物理マウス用ドラッグハンドル＋初期位置リセットボタン
+        // 0. 物理マウス用ドラッグハンドル＋初期位置リセット＋折りたたみボタン
         GameObject handleObj = CreatePanel(panelGroupRect, "DragHandle", Vector2.zero, new Vector2(PanelWidth, HandleHeight), HandleBgColor);
+        EnsureMouseBlockSurface(handleObj);
         RectTransform hRt = handleObj.GetComponent<RectTransform>();
         dragHandle = handleObj.AddComponent<KanaPanelDragHandle>();
         dragHandle.Configure(panelGroupRect, overlayRoot, targetCanvas, ClampPanelAnchoredPosition, HandlePanelDragStateChanged);
-        CreateLabel(hRt, "HandleTitle", "≡ 入力設定 (ドラッグ移動)", new Vector2(-28f, 0f), new Vector2(210f, 18f), 10f, TextAlignmentOptions.Left, new Color(0.84f, 0.90f, 0.98f, 1f));
-        resetPosButton = CreateButton(hRt, "BtnResetPos", "初期位置", new Vector2(114f, 0f), new Vector2(52f, 16f), new Color(0.30f, 0.35f, 0.44f, 0.96f), 9f, ResetPanelPosition);
+        handleTitleText = CreateLabel(hRt, "HandleTitle", "≡ 入力設定 [F4]", new Vector2(-46f, 0f), new Vector2(180f, 18f), 10f, TextAlignmentOptions.Left, new Color(0.84f, 0.90f, 0.98f, 1f));
+        resetPosButton = CreateButton(hRt, "BtnResetPos", "初期位置", new Vector2(78f, 0f), new Vector2(54f, 17f), new Color(0.30f, 0.35f, 0.44f, 0.96f), 9f, ResetPanelPosition);
+        collapseButton = CreateButton(hRt, "BtnCollapsePanel", "閉じる", new Vector2(124f, 0f), new Vector2(34f, 17f), new Color(0.38f, 0.28f, 0.30f, 0.96f), 9f, () => SetExpanded(false));
 
         // 1. 方式切替バー（円形 / 扇形 / ダイヤル）
-        modePanel = CreatePanel(panelGroupRect, "ModeSwitcherBar", new Vector2(0f, -(HandleHeight * 0.5f + ModeRowHeight * 0.5f)), new Vector2(PanelWidth, ModeRowHeight), new Color(0.10f, 0.13f, 0.19f, 0.92f));
+        float modeCenterY = -(HandleHeight * 0.5f + ModeRowHeight * 0.5f);
+        modePanel = CreatePanel(panelGroupRect, "ModeSwitcherBar", new Vector2(0f, modeCenterY), new Vector2(PanelWidth, ModeRowHeight), new Color(0.10f, 0.13f, 0.19f, 0.94f));
+        EnsureMouseBlockSurface(modePanel);
         RectTransform mRt = modePanel.GetComponent<RectTransform>();
-        currentModeText = CreateLabel(mRt, "CurrentMode", "方式: 円形", new Vector2(-52f, 14f), new Vector2(170f, 16f), 10.5f, TextAlignmentOptions.Left, new Color(0.82f, 0.92f, 1f, 1f));
-        statusNoticeText = CreateLabel(mRt, "StatusNotice", string.Empty, new Vector2(62f, 14f), new Vector2(150f, 16f), 9f, TextAlignmentOptions.Right, new Color(1f, 0.68f, 0.56f, 1f));
+        currentModeText = CreateLabel(mRt, "CurrentMode", "円形 / 手", new Vector2(-56f, 14f), new Vector2(162f, 16f), 10f, TextAlignmentOptions.Left, new Color(0.82f, 0.92f, 1f, 1f));
+        statusNoticeText = CreateLabel(mRt, "StatusNotice", string.Empty, new Vector2(64f, 14f), new Vector2(148f, 16f), 8.5f, TextAlignmentOptions.Right, new Color(1f, 0.68f, 0.56f, 1f));
 
         circleButton = CreateButton(mRt, "BtnModeCircle", "円形 [F5]", new Vector2(-92f, -8f), new Vector2(86f, 22f), ActiveButtonColor, 10f, () => TrySwitchMethod(KanaRingInputMethodAdapter.MethodCircle, out _));
         circleLabel = circleButton.GetComponentInChildren<TMP_Text>(true);
@@ -608,8 +872,23 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
         dialLabel = dialButton.GetComponentInChildren<TMP_Text>(true);
         dialImage = dialButton.GetComponent<Image>();
 
-        // 2. Dial倍率バー（Dial選択時のみ表示: 1.0 / 1.5 / 2.0 / 2.5 / 3.0）
-        gainPanel = CreatePanel(panelGroupRect, "DialGainBar", new Vector2(0f, -(HandleHeight * 0.5f + ModeRowHeight + GainRowHeight * 0.5f + 2f)), new Vector2(PanelWidth, GainRowHeight), new Color(0.10f, 0.13f, 0.19f, 0.92f));
+        // 2. 入力デバイス切替バー（手 / マウス）
+        float deviceCenterY = -(HandleHeight * 0.5f + ModeRowHeight + DeviceRowHeight * 0.5f + 2f);
+        devicePanel = CreatePanel(panelGroupRect, "InputDeviceBar", new Vector2(0f, deviceCenterY), new Vector2(PanelWidth, DeviceRowHeight), new Color(0.10f, 0.13f, 0.19f, 0.94f));
+        EnsureMouseBlockSurface(devicePanel);
+        RectTransform dRt = devicePanel.GetComponent<RectTransform>();
+        CreateLabel(dRt, "DeviceLabel", "入力デバイス:", new Vector2(-96f, 0f), new Vector2(82f, 18f), 9.5f, TextAlignmentOptions.Left, new Color(0.84f, 0.90f, 0.98f, 1f));
+
+        handDeviceButton = CreateButton(dRt, "BtnDeviceHand", "手 (Hand)", new Vector2(-2f, 0f), new Vector2(88f, 20f), ActiveDeviceColor, 9.5f, () => TrySwitchInputDevice(KanaInputDeviceMode.Hand, out _));
+        handDeviceImage = handDeviceButton.GetComponent<Image>();
+
+        mouseDeviceButton = CreateButton(dRt, "BtnDeviceMouse", "マウス (Mouse)", new Vector2(90f, 0f), new Vector2(88f, 20f), InactiveButtonColor, 9.5f, () => TrySwitchInputDevice(KanaInputDeviceMode.Mouse, out _));
+        mouseDeviceImage = mouseDeviceButton.GetComponent<Image>();
+
+        // 3. Dial倍率バー（Dial選択時のみ表示: 1.0 / 1.5 / 2.0 / 2.5 / 3.0）
+        float gainCenterY = -(HandleHeight * 0.5f + ModeRowHeight + DeviceRowHeight + GainRowHeight * 0.5f + 4f);
+        gainPanel = CreatePanel(panelGroupRect, "DialGainBar", new Vector2(0f, gainCenterY), new Vector2(PanelWidth, GainRowHeight), new Color(0.10f, 0.13f, 0.19f, 0.94f));
+        EnsureMouseBlockSurface(gainPanel);
         RectTransform gRt = gainPanel.GetComponent<RectTransform>();
         for (int i = 0; i < GainPresets.Length; i++)
         {
@@ -623,13 +902,20 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
 
         if (kisInputAdapter != null)
         {
+            kisInputAdapter.RegisterBlockingPanel(collapsedButtonRect);
             kisInputAdapter.RegisterBlockingPanel(hRt);
             kisInputAdapter.RegisterBlockingPanel(mRt);
+            kisInputAdapter.RegisterBlockingPanel(dRt);
             kisInputAdapter.RegisterBlockingPanel(gRt);
         }
 
-        // 初期配置もカメラ可視領域内に収める
-        panelGroupRect.anchoredPosition = ClampPanelAnchoredPosition(panelPosition);
+        ClampAllToVisibleBounds();
+    }
+
+    private static void EnsureMouseBlockSurface(GameObject panel)
+    {
+        if (panel != null && panel.GetComponent<KISStandardUIMouseBlockSurface>() == null)
+            panel.AddComponent<KISStandardUIMouseBlockSurface>();
     }
 
     private void ResolveReferences()

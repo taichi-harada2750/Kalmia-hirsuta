@@ -356,6 +356,20 @@ public class KanaTextInputEvaluationController : MonoBehaviour
             return false;
         }
 
+        // 研究データの保護: 手入力評価セッションにマウス文字入力を混入させない（開始時に手モードへ固定）
+        if (adapter is KanaRingInputMethodAdapter ringAdapter &&
+            ringAdapter.InputDeviceMode != KanaInputDeviceMode.Hand)
+        {
+            if (!ringAdapter.TrySetInputDeviceMode(KanaInputDeviceMode.Hand, out string deviceErr))
+            {
+                lastErrorMessage = string.IsNullOrEmpty(deviceErr)
+                    ? "評価セッションは手入力モードでのみ開始できます。待機状態で再試行してください。"
+                    : $"評価セッション開始前に手入力モードへ切り替えられませんでした: {deviceErr}";
+                OnStateChanged?.Invoke();
+                return false;
+            }
+        }
+
         activeConfig = new KanaEvaluationSessionConfig
         {
             participant_id = string.IsNullOrWhiteSpace(participantId) ? "P001" : participantId.Trim(),
@@ -628,6 +642,41 @@ public class KanaTextInputEvaluationController : MonoBehaviour
 
         OnStateChanged?.Invoke();
         return ok;
+    }
+
+    /// <summary>
+    /// 通常入力時に入力デバイス（Hand / Mouse）を手動切替します（Phase 3.2）。
+    /// 評価セッション進行中（試行準備・計測中・試行間）および操作中・復帰中は拒否します。
+    /// </summary>
+    public bool TrySwitchInputDeviceManually(KanaInputDeviceMode mode, out string failureReason)
+    {
+        failureReason = string.Empty;
+        if (IsEvaluationSessionInProgress)
+        {
+            failureReason = "評価セッション進行中は入力デバイスを変更できません。";
+            lastErrorMessage = failureReason;
+            OnStateChanged?.Invoke();
+            return false;
+        }
+
+        ResolveAdapter();
+        if (adapter is KanaRingInputMethodAdapter ringAdapter)
+        {
+            if (ringAdapter.InputDeviceMode == mode)
+                return false;
+
+            bool ok = ringAdapter.TrySetInputDeviceMode(mode, out failureReason);
+            if (!ok && !string.IsNullOrEmpty(failureReason))
+                lastErrorMessage = failureReason;
+            else if (ok)
+                lastErrorMessage = string.Empty;
+
+            OnStateChanged?.Invoke();
+            return ok;
+        }
+
+        failureReason = "入力デバイス切替に対応したアダプタが見つかりません。";
+        return false;
     }
 
     /// <summary>

@@ -14078,7 +14078,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!114 &1323733078
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -21981,7 +21981,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   mouseCursorTransform: {fileID: 1205692213}
+  referenceCamera: {fileID: 6196221010307863970}
+  interactionPlaneTransform: {fileID: 0}
   uiZPosition: 0
+  enableDiagnosticLogs: 0
 --- !u!1 &14981880002763455
 GameObject:
   m_ObjectHideFlags: 0
@@ -22975,7 +22978,7 @@ Canvas:
   m_Enabled: 1
   serializedVersion: 3
   m_RenderMode: 2
-  m_Camera: {fileID: 0}
+  m_Camera: {fileID: 6196221010307863970}
   m_PlaneDistance: 100
   m_PixelPerfect: 0
   m_ReceivesEvents: 1

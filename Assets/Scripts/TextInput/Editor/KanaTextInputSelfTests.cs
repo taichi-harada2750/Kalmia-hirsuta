@@ -5,6 +5,7 @@ using System.IO;
 using System.Text;
 using UnityEditor;
 using UnityEngine;
+using KIS.Core;
 
 /// <summary>
 /// 文字テーブル・フリック方向判定・濁点/小文字変換・円形レイアウト計算の
@@ -844,6 +845,9 @@ public static class KanaTextInputSelfTests
 
         // 20. Phase 3.0: 黒電話型ダイヤル方式（角度計算・0/360跨ぎ・クランプ・ヒステリシス・異常値/外側取消・3方式評価接続）
         RunPhase30DialTests(Assert);
+
+        // 21. Phase 3.2: KIS共通マウス入力・平面交差・再アーム・標準UI捕捉・展示設定・評価保護
+        RunPhase32MouseTests(Assert);
     }
 
     private static void RunPhase30DialTests(Action<bool, string> Assert)
@@ -983,5 +987,139 @@ public static class KanaTextInputSelfTests
             new Vector2(400f, -400f), camBounds, new Vector2(-143f, -86f), new Vector2(143f, 20f), 6f);
         Assert(clampedBottomRight.x + 143f <= camBounds.xMax - 5.9f && clampedBottomRight.y - 86f >= camBounds.yMin + 5.9f,
             "Panel drag clamp keeps bottom-right corner inside visible camera bounds");
+    }
+
+    private static void RunPhase32MouseTests(Action<bool, string> Assert)
+    {
+        // 21-1. KISMousePlaneMath: 正対/傾斜平面交差・範囲外・平行レイ・NaN拒否
+        Plane flatPlane = new Plane(Vector3.forward, new Vector3(0f, 0f, 0f));
+        Ray centerRay = new Ray(new Vector3(12f, -34f, -313f), Vector3.forward);
+        Assert(KISMousePlaneMath.TryRayToPlaneWorld(centerRay, flatPlane, out Vector3 hitFlat) &&
+               Vector3.Distance(hitFlat, new Vector3(12f, -34f, 0f)) < 0.001f,
+            "Mouse plane math intersects front-facing Z=0 plane accurately");
+
+        // 傾斜平面（X軸30度傾斜）への交差
+        Quaternion tiltRot = Quaternion.Euler(30f, -15f, 0f);
+        Vector3 tiltedNormal = tiltRot * Vector3.forward;
+        Vector3 tiltedOrigin = new Vector3(5f, 10f, -9.1f);
+        Plane tiltedPlane = new Plane(tiltedNormal, tiltedOrigin);
+        Ray angledRay = new Ray(new Vector3(0f, 67f, -313f), new Vector3(0.05f, -0.1f, 1f).normalized);
+        Assert(KISMousePlaneMath.TryRayToPlaneWorld(angledRay, tiltedPlane, out Vector3 hitTilted) &&
+               Mathf.Abs(tiltedPlane.GetDistanceToPoint(hitTilted)) < 0.001f,
+            "Mouse plane math intersects tilted plane accurately");
+
+        // 平行レイ・背面交差の拒否
+        Ray parallelRay = new Ray(new Vector3(0f, 0f, -10f), Vector3.right);
+        Assert(!KISMousePlaneMath.TryRayToPlaneWorld(parallelRay, flatPlane, out _),
+            "Mouse plane math rejects parallel ray");
+        Ray behindRay = new Ray(new Vector3(0f, 0f, -10f), Vector3.back);
+        Assert(!KISMousePlaneMath.TryRayToPlaneWorld(behindRay, flatPlane, out _),
+            "Mouse plane math rejects intersection behind ray origin");
+
+        // 解像度変更・画面範囲内/外・NaNチェック
+        Assert(KISMousePlaneMath.IsScreenPointInsideRect(new Vector2(960f, 540f), new Rect(0f, 0f, 1920f, 1080f)),
+            "Screen point inside 1920x1080 rect");
+        Assert(!KISMousePlaneMath.IsScreenPointInsideRect(new Vector2(1500f, 540f), new Rect(0f, 0f, 1280f, 720f)),
+            "Screen point outside after resolution change to 1280x720");
+        Assert(!KISMousePlaneMath.IsScreenPointInsideRect(new Vector2(float.NaN, 100f), new Rect(0f, 0f, 1920f, 1080f)),
+            "NaN screen point rejected");
+
+        // 21-2. KISMouseTrackingState: 速度算出・喪失取消・復帰時速度初期化とボタン再アーム・標準UI押下所有権
+        KISMouseTrackingState mState = default;
+        HandData d0 = mState.Evaluate(true, new Vector3(10f, 20f, 0f), false, false, 0.016f, 1.0f);
+        Assert(d0.isTracked && !d0.isGrabbing && d0.velocity == Vector3.zero,
+            "First tracked mouse frame has zero initial velocity");
+
+        HandData d1 = mState.Evaluate(true, new Vector3(20f, 20f, 0f), true, false, 0.5f, 1.5f);
+        Assert(d1.isTracked && d1.isGrabbing && Mathf.Abs(d1.velocity.x - 20f) < 0.01f,
+            "Tracked mouse frame computes velocity and starts Grab on non-UI");
+
+        // 操作途中のフォーカス/範囲外喪失 -> 非追跡・Grab取消・再アーム要求
+        HandData dLost = mState.Evaluate(false, Vector3.zero, true, false, 0.016f, 1.6f);
+        Assert(!dLost.isTracked && !dLost.isGrabbing && dLost.velocity == Vector3.zero && mState.NeedsButtonRearm,
+            "Tracking loss during Grab cancels Grab and arms button rearm");
+
+        // 復帰時にボタンが押されたままなら速度0初期化＆Grab拒否（再アーム待機）
+        HandData dRecHeld = mState.Evaluate(true, new Vector3(100f, 50f, 0f), true, false, 0.016f, 1.7f);
+        Assert(dRecHeld.isTracked && !dRecHeld.isGrabbing && dRecHeld.velocity == Vector3.zero && mState.NeedsButtonRearm,
+            "Recovery while button held initializes velocity to zero and waits for button release");
+
+        // ボタンを離して再アーム完了 -> 次の新規押下でGrab開始
+        HandData dRecRel = mState.Evaluate(true, new Vector3(102f, 50f, 0f), false, false, 0.016f, 1.8f);
+        Assert(dRecRel.isTracked && !dRecRel.isGrabbing && !mState.NeedsButtonRearm,
+            "Button release after recovery clears rearm");
+        HandData dRecNewGrab = mState.Evaluate(true, new Vector3(102f, 50f, 0f), true, false, 0.016f, 1.9f);
+        Assert(dRecNewGrab.isTracked && dRecNewGrab.isGrabbing,
+            "Fresh mouse press after rearm begins Grab");
+        mState.Evaluate(true, new Vector3(102f, 50f, 0f), false, false, 0.016f, 2.0f);
+
+        // 標準UI押下捕捉: 前面UI上で押下 -> ドラッグ中にUI外へ出ても解放までKIS Grabを抑止
+        HandData dUiDown = mState.Evaluate(true, new Vector3(50f, 50f, 0f), true, true, 0.016f, 2.1f);
+        Assert(dUiDown.isTracked && !dUiDown.isGrabbing && mState.IsStandardUiCaptured,
+            "Standard UI press captures mouse and suppresses KIS Grab");
+        HandData dUiDragOut = mState.Evaluate(true, new Vector3(80f, 50f, 0f), true, false, 0.016f, 2.2f);
+        Assert(dUiDragOut.isTracked && !dUiDragOut.isGrabbing && mState.IsStandardUiCaptured,
+            "Standard UI drag outside element retains capture until release");
+        HandData dUiUp = mState.Evaluate(true, new Vector3(80f, 50f, 0f), false, false, 0.016f, 2.3f);
+        Assert(!dUiUp.isGrabbing && !mState.IsStandardUiCaptured,
+            "Releasing mouse clears standard UI capture");
+
+        // 21-3. PointerManager: マウス未平滑＆速度保持、左手平滑化の維持
+        PointerManager pm = new PointerManager();
+        pm.UpdateMouse(new Vector3(123f, -45f, 0f), new Vector3(15f, 0f, 0f), true, true, 10.0f);
+        Assert(Vector3.Distance(pm.MousePos, new Vector3(123f, -45f, 0f)) < 0.0001f,
+            "PointerManager does not Lerp-smooth Mouse position");
+        Assert(Vector3.Distance(pm.GetMouseVelocityAt(10.0f), new Vector3(15f, 0f, 0f)) < 0.0001f &&
+               pm.IsMouseGrabbingAt(10.0f),
+            "PointerManager preserves Mouse velocity and Grab state");
+        pm.UpdateMouse(Vector3.zero, Vector3.zero, true, false, 10.1f);
+        Assert(!pm.IsMouseTrackedAt(10.1f) && !pm.IsMouseGrabbingAt(10.1f) && pm.GetMouseVelocityAt(10.1f) == Vector3.zero,
+            "PointerManager clears Mouse velocity and Grab on untracked");
+
+        pm.UpdateLeft(new Vector3(100f, 0f, 0f), false, true, 10.0f);
+        Assert(Mathf.Abs(pm.LeftPos.x - 30f) < 0.01f,
+            "PointerManager preserves existing Left hand Lerp smoothing (0.3)");
+
+        // 21-4. GestureRecognizer: MouseのGrab/Hold/Swipe/Release契約と喪失時の擬似Release禁止
+        GestureRecognizer gr = new GestureRecognizer();
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, false, 1.0f, KISHand.Mouse, true), Vector3.one * 100f, 1.0f) == IntentType.None,
+            "GestureRecognizer idle on first open frame");
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, true, 1.1f, KISHand.Mouse, true), Vector3.one * 100f, 1.1f) == IntentType.Grab,
+            "GestureRecognizer fires single Grab on Mouse press");
+        Assert(gr.Recognize(new HandData(Vector3.zero, new Vector3(1f, 0f, 0f), true, 1.2f, KISHand.Mouse, true), Vector3.one * 100f, 1.2f) == IntentType.Swipe,
+            "GestureRecognizer fires Swipe when Mouse velocity exceeds threshold");
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, true, 2.2f, KISHand.Mouse, true), Vector3.one * 100f, 2.2f) == IntentType.Hold,
+            "GestureRecognizer fires Hold after 1.0s");
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, true, 2.5f, KISHand.Mouse, true), Vector3.one * 100f, 2.5f) == IntentType.None,
+            "GestureRecognizer does not repeat Hold during continuous press");
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, false, 2.6f, KISHand.Mouse, true), Vector3.one * 100f, 2.6f) == IntentType.Release,
+            "GestureRecognizer fires single Release on Mouse up");
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, false, 2.7f, KISHand.Mouse, true), Vector3.one * 100f, 2.7f) == IntentType.None,
+            "GestureRecognizer does not repeat Release");
+
+        // 押下中の追跡喪失で擬似Releaseを発火しないこと
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, true, 3.0f, KISHand.Mouse, true), Vector3.one * 100f, 3.0f) == IntentType.Grab,
+            "GestureRecognizer starts second Mouse Grab");
+        Assert(gr.Recognize(new HandData(Vector3.zero, Vector3.zero, false, 3.1f, KISHand.Mouse, false), Vector3.one * 100f, 3.1f) == IntentType.None &&
+               !gr.IsGrabbing,
+            "GestureRecognizer cancels Mouse Grab on tracking loss without emitting pseudo-Release");
+
+        // 21-5. ショートカットF4一元化・入力デバイスEnum・評価メタデータ互換
+        Assert(KanaEvaluationShortcutFormatter.ToggleInputSettingsKey == KeyCode.F4,
+            "ToggleInputSettingsKey is assigned to F4");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("入力設定", KanaEvaluationShortcutFormatter.ToggleInputSettingsKey, true) == "入力設定 [F4]",
+            "Shortcut label formats F4 when enabled");
+        Assert(KanaEvaluationShortcutFormatter.FormatLabel("入力設定", KanaEvaluationShortcutFormatter.ToggleInputSettingsKey, false) == "入力設定",
+            "Shortcut label omits F4 when disabled");
+        Assert((int)KanaInputDeviceMode.Hand == 0 && (int)KanaInputDeviceMode.Mouse == 1,
+            "KanaInputDeviceMode preserves Hand=0 default");
+
+        string mouseMetaJson = KanaTextInputEvaluationExporter.BuildSessionJson(
+            new KanaEvaluationSessionConfig(),
+            new KanaInputMethodMetadata { input_device_mode = KanaInputDeviceMode.Hand.ToString() },
+            "S_DEV", DateTime.UtcNow, DateTime.Now, "2022.3.38f1", "1.0", "UnitTest");
+        Assert(mouseMetaJson.Contains("\"input_device_mode\": \"Hand\"") &&
+               KanaTextInputEvaluationExporter.ExpectedCsvColumnCount == 32,
+            "session.json records input_device_mode while preserving 32 CSV columns");
     }
 }

@@ -287,6 +287,7 @@ public class KanaInputMethodMetadata
     public string active_method_id;
     public string active_method_display_name;
     public string[] available_methods;
+    public string input_device_mode;
     public string input_hand;
     public string aux_hand;
     public string edit_hand_role;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using KIS.Core;
 using KIS.Output;
@@ -213,6 +214,9 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
     private KanaEvaluationGestureState gestureState;
     private bool subscribed;
     private bool suppressButtonInput;
+    private Button activeMousePressedButton;
+    private readonly Dictionary<Button, float> lastMouseButtonInteractionTime = new Dictionary<Button, float>();
+    private const float SimultaneousHandMouseDebounceSec = 0.15f;
 
     public int RegisteredButtonCount => registeredButtons.Count;
     public bool HasActiveGrab => gestureState.IsActive;
@@ -292,6 +296,40 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
             BaseColor = img != null ? img.color : Color.white,
             BaseScale = baseScale
         });
+
+        KanaButtonMousePointerHook hook = button.GetComponent<KanaButtonMousePointerHook>();
+        if (hook == null)
+            hook = button.gameObject.AddComponent<KanaButtonMousePointerHook>();
+        hook.Bind(this, button);
+    }
+
+    internal void NotifyMousePointerDown(Button button)
+    {
+        if (button == null)
+            return;
+
+        activeMousePressedButton = button;
+        lastMouseButtonInteractionTime[button] = Time.unscaledTime;
+
+        // 同一ボタンを既に手がGrab中だった場合は手側を取消し、二重実行を防ぐ
+        if (gestureState.IsActive &&
+            gestureState.TargetButtonIndex >= 0 &&
+            gestureState.TargetButtonIndex < registeredButtons.Count &&
+            registeredButtons[gestureState.TargetButtonIndex].Button == button)
+        {
+            gestureState.CancelAll();
+            RefreshAllButtonVisuals();
+        }
+    }
+
+    internal void NotifyMousePointerUp(Button button)
+    {
+        if (button == null)
+            return;
+
+        lastMouseButtonInteractionTime[button] = Time.unscaledTime;
+        if (activeMousePressedButton == button)
+            activeMousePressedButton = null;
     }
 
     public void ClearBlockingPanels()
@@ -314,13 +352,10 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
         if (!isActiveAndEnabled || overlayRoot == null || !overlayRoot.gameObject.activeInHierarchy)
             return false;
 
-        if (ShouldIgnoreHand(hand))
-            return false;
-
         if (suppressButtonInput)
             return true;
 
-        if (gestureState.IsActive && gestureState.OwnerHandId == (int)hand)
+        if (!ShouldIgnoreHand(hand) && gestureState.IsActive && gestureState.OwnerHandId == (int)hand)
             return true;
 
         Vector3 pointerWorld = ResolvePointerWorldPosition(hand, worldPosition);
@@ -374,6 +409,11 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
         if (hitIndex < 0)
             return;
 
+        // マウスが同じボタンを押下中なら手による競合Grabを開始しない（二重実行防止）
+        Button hitBtn = registeredButtons[hitIndex].Button;
+        if (hitBtn != null && activeMousePressedButton == hitBtn)
+            return;
+
         if (gestureState.TryBeginGrab((int)data.hand, hitIndex, data.isTracked, out _))
         {
             RefreshAllButtonVisuals();
@@ -419,7 +459,12 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
         if (committed && committedIndex >= 0 && committedIndex < registeredButtons.Count)
         {
             Button btn = registeredButtons[committedIndex].Button;
-            if (btn != null && btn.gameObject.activeInHierarchy && btn.interactable)
+            bool recentlyClickedByMouse = btn != null &&
+                (activeMousePressedButton == btn ||
+                 (lastMouseButtonInteractionTime.TryGetValue(btn, out float mouseTime) &&
+                  Time.unscaledTime - mouseTime <= SimultaneousHandMouseDebounceSec));
+
+            if (btn != null && btn.gameObject.activeInHierarchy && btn.interactable && !recentlyClickedByMouse)
             {
                 // UIInteractionLock を解除せず、評価ボタンのクリックのみ1回実行する
                 btn.onClick.Invoke();
@@ -683,6 +728,7 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
     private void CancelActiveGestureAndVisuals()
     {
         gestureState.CancelAll();
+        activeMousePressedButton = null;
         handHoverButtonMap.Clear();
         lastStableHoverButtonMap.Clear();
         lastStableHoverTimeMap.Clear();
@@ -741,5 +787,33 @@ public class KanaEvaluationKISInputAdapter : MonoBehaviour
             ringController.UnregisterExternalGrabBlocker(ShouldBlockBehindKeyboardGrab);
 
         subscribed = false;
+    }
+}
+
+/// <summary>
+/// 標準Unity EventSystem経由のマウス押下を KanaEvaluationKISInputAdapter へ通知し、
+/// 手とマウスの同時操作による同一ボタンの二重実行を防ぎます（Phase 3.2）。
+/// </summary>
+public class KanaButtonMousePointerHook : MonoBehaviour, IPointerDownHandler, IPointerUpHandler
+{
+    private KanaEvaluationKISInputAdapter ownerAdapter;
+    private Button targetButton;
+
+    public void Bind(KanaEvaluationKISInputAdapter adapter, Button button)
+    {
+        ownerAdapter = adapter;
+        targetButton = button;
+    }
+
+    public void OnPointerDown(PointerEventData eventData)
+    {
+        if (eventData != null && eventData.button == PointerEventData.InputButton.Left)
+            ownerAdapter?.NotifyMousePointerDown(targetButton);
+    }
+
+    public void OnPointerUp(PointerEventData eventData)
+    {
+        if (eventData != null && eventData.button == PointerEventData.InputButton.Left)
+            ownerAdapter?.NotifyMousePointerUp(targetButton);
     }
 }

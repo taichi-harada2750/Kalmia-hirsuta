@@ -22,19 +22,38 @@ namespace KIS.Core
         public bool IsHolding => holdTriggered;
         public float GrabStartTime => grabStartTime;
         public float HoldTime => holdTime;
-        public float GrabElapsed => wasGrabbing
-            ? Mathf.Max(0f, Time.time - grabStartTime)
+        public float GrabElapsed => GetGrabElapsed(Time.time);
+        public float HoldProgress => GetHoldProgress(Time.time);
+
+        public float GetGrabElapsed(float currentTime) => wasGrabbing
+            ? Mathf.Max(0f, currentTime - grabStartTime)
             : 0f;
-        public float HoldProgress => Mathf.Clamp01(GrabElapsed / holdTime);
+
+        public float GetHoldProgress(float currentTime) => Mathf.Clamp01(GetGrabElapsed(currentTime) / holdTime);
 
         public IntentType Recognize(HandData current, Vector3 targetPosition)
         {
+            return Recognize(current, targetPosition, Time.time);
+        }
+
+        public IntentType Recognize(HandData current, Vector3 targetPosition, float currentTime)
+        {
+            // Mouseの追跡喪失・フォーカス喪失時は擬似Releaseを発行せず取消として内部状態をリセットする
+            if (current.hand == KISHand.Mouse && !current.isTracked)
+            {
+                wasGrabbing = false;
+                holdTriggered = false;
+                grabStartTime = 0f;
+                isFirstFrame = false;
+                return IntentType.None;
+            }
+
             if (isFirstFrame)
             {
                 wasGrabbing = current.isGrabbing;
                 if (current.isGrabbing)
                 {
-                    grabStartTime = Time.time;
+                    grabStartTime = currentTime;
                 }
                 isFirstFrame = false;
                 // 初回フレームで既に握っていた場合は、今回発火させずにホールド状態として扱う
@@ -43,7 +62,7 @@ namespace KIS.Core
             // Grab / Release
             if (current.isGrabbing && !wasGrabbing)
             {
-                grabStartTime = Time.time;
+                grabStartTime = currentTime;
                 holdTriggered = false;
                 wasGrabbing = true;
 
@@ -58,7 +77,7 @@ namespace KIS.Core
             }
 
             // Hold
-            if (current.isGrabbing && !holdTriggered && Time.time - grabStartTime >= holdTime)
+            if (current.isGrabbing && !holdTriggered && currentTime - grabStartTime >= holdTime)
             {
                 holdTriggered = true;
                 return IntentType.Hold;

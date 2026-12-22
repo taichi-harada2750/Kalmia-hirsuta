@@ -26,6 +26,12 @@ public enum KanaInputState
     DialReturning = 13
 }
 
+public enum KanaInputDeviceMode
+{
+    Hand = 0,
+    Mouse = 1
+}
+
 /// <summary>
 /// 座標ベースHitTest、両手役割分担（文字入力担当手と回転・補助担当手）、
 /// 補助キー優先＋既存リングUI同一作用機序の回転操作、
@@ -36,6 +42,10 @@ public class KanaRingController : MonoBehaviour
     [Header("KIS")]
     [SerializeField] private UnityUIOutputAdapter kisAdapter;
     [SerializeField] private KISManager kisManager;
+
+    [Header("Input Device (Phase 3.2)")]
+    [Tooltip("文字入力に使用する入力デバイス（既定: Hand = 従来の両手操作。Mouse = 物理マウス単一操作）。")]
+    [SerializeField] private KanaInputDeviceMode inputDeviceMode = KanaInputDeviceMode.Hand;
 
     [Header("Hand Roles (Phase 2.7 / 2.10)")]
     [Tooltip("文字・サブリング・中央閉じるキーを担当する手（既定: Right）。")]
@@ -202,6 +212,8 @@ public class KanaRingController : MonoBehaviour
     public event Action<KanaHandTrackingSample> OnHandSampleObserved;
 
     public KanaInputState State => state;
+    public KanaInputDeviceMode InputDeviceMode => inputDeviceMode;
+    public bool IsMouseInputMode => inputDeviceMode == KanaInputDeviceMode.Mouse;
     public KanaFlickDirection SelectedDirection => selectedDirection;
     public string SelectedCharacter => selectedCharacter;
     public KISHand EffectiveInputHand => effectiveInputHand;
@@ -344,6 +356,47 @@ public class KanaRingController : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// 入力デバイス（Hand / Mouse）をランタイムで安全に切り替えます（Phase 3.2）。
+    /// 既存入力文・方式・Dial倍率・手役割設定を維持し、操作中・復帰中・サブリング待機中は拒否します。
+    /// 切替時に旧Grabが漏れないようホバー・ゲート・ガードを安全に再アームします。
+    /// </summary>
+    public bool TrySetInputDeviceMode(KanaInputDeviceMode mode, out string failureReason)
+    {
+        failureReason = string.Empty;
+        if (inputDeviceMode == mode)
+            return false;
+
+        if (!IsIdleForModeSwitch())
+        {
+            failureReason = "入力操作中・復帰中・サブリング待機中は入力デバイスを切り替えられません。";
+            return false;
+        }
+
+        inputDeviceMode = mode;
+        rotationLogic.StopImmediately();
+        inputOperationGate.CancelOperation();
+        rotationOperationGate.CancelOperation();
+        ClearAllHoverTargets();
+
+        if (IsKeyboardVisible())
+        {
+            inputHandGuard.RequireOpenHandAfterTrackingLoss();
+            rotationHandGuard.RequireOpenHandAfterTrackingLoss();
+        }
+
+        SyncHandRoles();
+        RefreshRowKeyVisuals();
+        RefreshActionKeyVisuals();
+        LogDiag($"InputDeviceMode switched to {inputDeviceMode} (effectiveInput={effectiveInputHand}, effectiveRot={effectiveRotationHand})");
+        return true;
+    }
+
+    public bool TrySetInputDeviceMode(KanaInputDeviceMode mode)
+    {
+        return TrySetInputDeviceMode(mode, out _);
+    }
+
     private bool CanChangeHandRolesNow()
     {
         if (state == KanaInputState.Hidden || state == KanaInputState.AwaitRelease)
@@ -357,9 +410,23 @@ public class KanaRingController : MonoBehaviour
 
     private void SyncHandRoles()
     {
-        KISHand nextInput = swapHandRoles ? rotationHand : inputHand;
-        KISHand nextRotation = swapHandRoles ? inputHand : rotationHand;
-        KISHand nextEdit = editHandRole == KanaEditHandRole.RotationHand ? nextRotation : nextInput;
+        KISHand nextInput;
+        KISHand nextRotation;
+        KISHand nextEdit;
+
+        if (inputDeviceMode == KanaInputDeviceMode.Mouse)
+        {
+            // マウスモード: KISHand.Mouseが文字入力・編集・Dial回転を単一担当（自由リング回転は無効）
+            nextInput = KISHand.Mouse;
+            nextRotation = KISHand.Mouse;
+            nextEdit = KISHand.Mouse;
+        }
+        else
+        {
+            nextInput = swapHandRoles ? rotationHand : inputHand;
+            nextRotation = swapHandRoles ? inputHand : rotationHand;
+            nextEdit = editHandRole == KanaEditHandRole.RotationHand ? nextRotation : nextInput;
+        }
 
         bool changed = nextInput != effectiveInputHand ||
                        nextRotation != effectiveRotationHand ||
@@ -376,7 +443,7 @@ public class KanaRingController : MonoBehaviour
             ClearAllHoverTargets();
             RefreshRowKeyVisuals();
             RefreshActionKeyVisuals();
-            LogDiag($"Hand roles synced: input={effectiveInputHand}, rot={effectiveRotationHand}, edit={effectiveEditHand} (mode={appliedEditHandRole})");
+            LogDiag($"Hand roles synced: device={inputDeviceMode}, input={effectiveInputHand}, rot={effectiveRotationHand}, edit={effectiveEditHand} (mode={appliedEditHandRole})");
         }
     }
 

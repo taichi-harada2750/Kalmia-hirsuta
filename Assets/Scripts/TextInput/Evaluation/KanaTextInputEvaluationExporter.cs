@@ -399,6 +399,7 @@ public class KanaTextInputEvaluationExporter
         sb.AppendLine($"    \"enable_frame_coordinate_diagnostic_log\": {(config.enable_frame_coordinate_diagnostic_log ? "true" : "false")}");
         sb.AppendLine("  },");
         sb.AppendLine("  \"hand_settings\": {");
+        sb.AppendLine($"    \"input_device_mode\": \"{EscapeJson(string.IsNullOrEmpty(metadata.input_device_mode) ? "Hand" : metadata.input_device_mode)}\",");
         sb.AppendLine($"    \"input_hand\": \"{EscapeJson(metadata.input_hand)}\",");
         sb.AppendLine($"    \"aux_hand\": \"{EscapeJson(metadata.aux_hand)}\",");
         sb.AppendLine($"    \"edit_hand_role\": \"{EscapeJson(metadata.edit_hand_role)}\",");
