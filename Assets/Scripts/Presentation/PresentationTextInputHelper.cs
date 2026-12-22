@@ -17,6 +17,7 @@ namespace Kalmia.Presentation
         [Header("UI Roots")]
         public GameObject inputFieldRoot;
         public GameObject keyboardContainerRoot;
+        public GameObject presentationCursorGroup;
         public GameObject[] extraUiObjects;
 
         public void EnterTextInputPage()
@@ -33,6 +34,10 @@ namespace Kalmia.Presentation
 
             if (inputFieldRoot != null)
                 inputFieldRoot.SetActive(true);
+
+            // ハンドカーソルが文字盤の裏に隠れたり非表示にならないよう保証する
+            if (presentationCursorGroup != null && !presentationCursorGroup.activeSelf)
+                presentationCursorGroup.SetActive(true);
 
             if (modeSwitcher != null)
             {

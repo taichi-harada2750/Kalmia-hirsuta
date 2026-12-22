@@ -50,14 +50,317 @@ namespace Kalmia.Presentation.Editor
 
         private static readonly string[] TocLabels =
         {
-            "背景と目的",
+            "研究背景",
             "開発経緯",
-            "KIS",
-            "課題と改善",
-            "実装機能",
+            "入力システム",
+            "展示と改善",
+            "実装コンテンツ",
             "文字入力",
             "まとめ"
         };
+
+        private const string GoodTargetPrefabPath = "Assets/Scripts/Dual Aim Shooting/Target - Copy.prefab";
+        private const string BadTargetPrefabPath = "Assets/Scripts/Dual Aim Shooting/Target 1 - Copy.prefab";
+        private const string DestroyEffectPrefabPath = "Assets/Prefabs/DestroyEffect.prefab";
+        private const string SortSpherePrefabPath = "Assets/Scripts/SortSphere/Sphere.prefab";
+        private const string SortCubePrefabPath = "Assets/Scripts/SortSphere/Cube.prefab";
+
+        /// <summary>
+        /// 既存 KIS DEV.unity の PresentationLauncher（手動割当済みの11枚Spriteや配置）を保持したまま、
+        /// 本番直前の不具合修正・見た目改善だけを差分適用する（冪等・PlayMode実行禁止）。
+        /// </summary>
+        [MenuItem("Tools/Kalmia/Presentation/Apply Runtime Fixes")]
+        public static void ApplyRuntimeFixesToCurrentScene()
+        {
+            if (Application.isPlaying)
+            {
+                EditorUtility.DisplayDialog("Apply Runtime Fixes", "Play Mode 中は実行できません。停止してから実行してください。", "OK");
+                return;
+            }
+
+            Scene activeScene = SceneManager.GetActiveScene();
+            if (!activeScene.IsValid())
+            {
+                EditorUtility.DisplayDialog("Apply Runtime Fixes", "有効なシーンが開かれていません。KIS DEV.unity を開いて実行してください。", "OK");
+                return;
+            }
+
+            PresentationController controller = UnityEngine.Object.FindObjectOfType<PresentationController>(true);
+            if (controller == null)
+            {
+                EditorUtility.DisplayDialog("Apply Runtime Fixes", "シーン内に PresentationController が見つかりません。", "OK");
+                return;
+            }
+
+            Undo.IncrementCurrentGroup();
+            int undoGroup = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName("Apply Presentation Runtime Fixes");
+
+            Transform launcherTf = controller.transform.parent;
+            Transform slideFrame = controller.transform.Find("SlideFrame");
+            KISManager kisManager = UnityEngine.Object.FindObjectOfType<KISManager>(true);
+            UnityUIOutputAdapter kisAdapter = UnityEngine.Object.FindObjectOfType<UnityUIOutputAdapter>(true);
+            Canvas mainCanvas = controller.slideCanvas != null ? controller.slideCanvas : controller.GetComponentInParent<Canvas>();
+
+            // 1.1 共通ナビゲーション（< / >、richText無効、ページ番号は黒系、最前面配置）
+            Undo.RecordObject(controller, "Update PresentationController Settings");
+            controller.navHitPadding = 12f;
+            if (slideFrame != null)
+            {
+                Transform navTf = slideFrame.Find("Navigation");
+                if (navTf != null)
+                {
+                    navTf.SetAsLastSibling();
+                    UpdateNavButtonLabel(navTf.Find("Previous"), "<");
+                    UpdateNavButtonLabel(navTf.Find("Next"), ">");
+                }
+            }
+            if (controller.pageCounter != null)
+            {
+                Undo.RecordObject(controller.pageCounter, "Update PageCounter Color");
+                controller.pageCounter.color = new Color(0.10f, 0.12f, 0.16f, 1f);
+                controller.pageCounter.richText = false;
+                EditorUtility.SetDirty(controller.pageCounter);
+            }
+
+            // 1.2 P01 目次リングの簡素化（アイコンImage非表示、黒文字中央揃え7項目）
+            PresentationRingTocHelper tocHelper = controller.GetComponentInChildren<PresentationRingTocHelper>(true);
+            if (tocHelper != null)
+            {
+                RingUIController ringCtrl = tocHelper.GetComponent<RingUIController>();
+                if (ringCtrl != null && ringCtrl.appIcons != null)
+                {
+                    for (int i = 0; i < ringCtrl.appIcons.Length && i < TocLabels.Length; i++)
+                    {
+                        RectTransform iconRt = ringCtrl.appIcons[i];
+                        if (iconRt == null) continue;
+
+                        Image iconImg = iconRt.GetComponent<Image>();
+                        if (iconImg != null)
+                        {
+                            Undo.RecordObject(iconImg, "Hide TOC Icon Image");
+                            iconImg.enabled = false;
+                            EditorUtility.SetDirty(iconImg);
+                        }
+
+                        TMP_Text label = iconRt.GetComponentInChildren<TMP_Text>(true);
+                        if (label != null)
+                        {
+                            Undo.RecordObject(label, "Style TOC Label");
+                            Undo.RecordObject(label.rectTransform, "Center TOC Label");
+                            label.text = TocLabels[i];
+                            label.color = Color.black;
+                            label.alignment = TextAlignmentOptions.Center;
+                            label.fontSize = 13.5f;
+                            label.enableWordWrapping = true;
+                            label.richText = false;
+                            label.rectTransform.anchoredPosition = Vector2.zero;
+                            label.rectTransform.sizeDelta = new Vector2(108f, 42f);
+                            EditorUtility.SetDirty(label);
+                        }
+                    }
+                }
+            }
+
+            // 2. P03 Scratcher の廃止（pages[2].image のSpriteは保持）
+            if (controller.pages != null && controller.pages.Length > 2 && controller.pages[2] != null)
+            {
+                PresentationPage p03 = controller.pages[2];
+                RemovePersistentListenersByTargetType<PresentationScratcherHelper>(p03.onEnter);
+                RemovePersistentListenersByTargetType<PresentationScratcherHelper>(p03.onExit);
+                p03.activeObjects = Array.Empty<GameObject>();
+            }
+            if (slideFrame != null)
+            {
+                Transform p03Controls = slideFrame.Find("P03_Controls");
+                if (p03Controls != null)
+                {
+                    Undo.RecordObject(p03Controls.gameObject, "Disable P03_Controls");
+                    p03Controls.gameObject.SetActive(false);
+                }
+            }
+            if (launcherTf != null)
+            {
+                Transform p03Root = launcherTf.Find("P03_ScratchRoot");
+                if (p03Root != null)
+                {
+                    Undo.RecordObject(p03Root.gameObject, "Disable P03_ScratchRoot");
+                    p03Root.gameObject.SetActive(false);
+                }
+                Transform p03Helper = launcherTf.Find("P03_ScratcherHelper");
+                if (p03Helper != null)
+                {
+                    Undo.RecordObject(p03Helper.gameObject, "Disable P03_ScratcherHelper");
+                    p03Helper.gameObject.SetActive(false);
+                }
+            }
+
+            // 3. P10 文字入力の方式切替修正（standaloneWithoutEvaluation + KISInputAdapter再接続）とハンド最前面化
+            GameObject cursorGroupGo = launcherTf != null && launcherTf.Find("PresentationCursorGroup") != null
+                ? launcherTf.Find("PresentationCursorGroup").gameObject
+                : null;
+            if (cursorGroupGo != null)
+            {
+                SpriteRenderer[] renderers = cursorGroupGo.GetComponentsInChildren<SpriteRenderer>(true);
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    if (renderers[i] != null)
+                    {
+                        Undo.RecordObject(renderers[i], "Raise Presentation Cursor SortingOrder");
+                        renderers[i].sortingOrder = 50;
+                        EditorUtility.SetDirty(renderers[i]);
+                    }
+                }
+            }
+
+            Transform p10KbTf = controller.transform.Find("P10_KanaKeyboard");
+            if (p10KbTf != null)
+            {
+                // World Z = -9.1(Canvas) + 4(AppData) - 2(Window) - 1.5 = -8.6（カーソル -9.1 より奥、スライド -7.1 より手前）
+                Undo.RecordObject(p10KbTf, "Adjust P10_KanaKeyboard Z");
+                Vector3 lp = p10KbTf.localPosition;
+                p10KbTf.localPosition = new Vector3(lp.x, lp.y, -1.5f);
+
+                PresentationTextInputHelper textHelper = p10KbTf.GetComponent<PresentationTextInputHelper>();
+                if (textHelper != null)
+                {
+                    Undo.RecordObject(textHelper, "Wire CursorGroup to P10 Helper");
+                    textHelper.presentationCursorGroup = cursorGroupGo;
+                    EditorUtility.SetDirty(textHelper);
+                }
+
+                KanaKeyboardPresenter p10Presenter = p10KbTf.GetComponentInChildren<KanaKeyboardPresenter>(true);
+                KanaRingController p10RingCtrl = p10KbTf.GetComponentInChildren<KanaRingController>(true);
+                KanaRingLayout p10RingLayout = p10KbTf.GetComponentInChildren<KanaRingLayout>(true);
+                KanaTextInputModeSwitcherView p10Switcher = p10KbTf.GetComponentInChildren<KanaTextInputModeSwitcherView>(true);
+                if (p10Switcher != null)
+                {
+                    KanaEvaluationKISInputAdapter p10KisInputAdapter = p10Switcher.GetComponent<KanaEvaluationKISInputAdapter>();
+                    if (p10KisInputAdapter != null)
+                    {
+                        Undo.RecordObject(p10KisInputAdapter, "Rewire P10 KanaEvaluationKISInputAdapter");
+                        SerializedObject adapterSo = new SerializedObject(p10KisInputAdapter);
+                        SetObjectPropIfExists(adapterSo, "kisAdapter", kisAdapter);
+                        SetObjectPropIfExists(adapterSo, "kisManager", kisManager);
+                        SetObjectPropIfExists(adapterSo, "keyboardPresenter", p10Presenter);
+                        SetObjectPropIfExists(adapterSo, "ringController", p10RingCtrl);
+                        adapterSo.ApplyModifiedProperties();
+                        EditorUtility.SetDirty(p10KisInputAdapter);
+                    }
+
+                    Undo.RecordObject(p10Switcher, "Configure P10 ModeSwitcher Standalone");
+                    SerializedObject swSo = new SerializedObject(p10Switcher);
+                    SetObjectPropIfExists(swSo, "ringController", p10RingCtrl);
+                    SetObjectPropIfExists(swSo, "ringLayout", p10RingLayout);
+                    SetObjectPropIfExists(swSo, "keyboardPresenter", p10Presenter);
+                    SetObjectPropIfExists(swSo, "evaluationController", null);
+                    SetObjectPropIfExists(swSo, "evaluationView", null);
+                    SetObjectPropIfExists(swSo, "kisInputAdapter", p10KisInputAdapter);
+                    SetObjectPropIfExists(swSo, "targetCanvas", mainCanvas);
+                    SerializedProperty standaloneProp = swSo.FindProperty("standaloneWithoutEvaluation");
+                    if (standaloneProp != null) standaloneProp.boolValue = true;
+                    swSo.ApplyModifiedProperties();
+                    EditorUtility.SetDirty(p10Switcher);
+                }
+            }
+
+            // 4. P06 Dual Aim（元Prefab参照接続・ステータス黒系）
+            PresentationTargetDemo p06Demo = controller.GetComponentInChildren<PresentationTargetDemo>(true);
+            if (p06Demo != null)
+            {
+                Undo.RecordObject(p06Demo, "Configure P06 Prefabs");
+                p06Demo.demoAreaRect = p06Demo.GetComponent<RectTransform>();
+                p06Demo.goodTargetPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(GoodTargetPrefabPath);
+                p06Demo.badTargetPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(BadTargetPrefabPath);
+                p06Demo.hitEffectPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(DestroyEffectPrefabPath);
+                p06Demo.targetCount = 6;
+                if (p06Demo.statusText != null)
+                {
+                    Undo.RecordObject(p06Demo.statusText, "Style P06 StatusText");
+                    p06Demo.statusText.color = new Color(0.10f, 0.12f, 0.16f, 1f);
+                    EditorUtility.SetDirty(p06Demo.statusText);
+                }
+                EditorUtility.SetDirty(p06Demo);
+            }
+
+            // 5. P07 Block Sorting（元Sphere/Cube Prefab参照接続・上部枠配置・ステータス黒系）
+            PresentationSortDemo p07Demo = controller.GetComponentInChildren<PresentationSortDemo>(true);
+            if (p07Demo != null)
+            {
+                Undo.RecordObject(p07Demo, "Configure P07 Prefabs");
+                p07Demo.demoAreaRect = p07Demo.GetComponent<RectTransform>();
+                p07Demo.spherePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(SortSpherePrefabPath);
+                p07Demo.cubePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(SortCubePrefabPath);
+                p07Demo.countPerShape = 2;
+                if (p07Demo.zones != null)
+                {
+                    for (int i = 0; i < p07Demo.zones.Length; i++)
+                    {
+                        PresentationSortDemo.SortZone z = p07Demo.zones[i];
+                        if (z != null && z.zoneRect != null)
+                        {
+                            Undo.RecordObject(z.zoneRect, "Reposition P07 Zone To Top");
+                            float x = z.acceptedShape == PresentationSortDemo.ShapeKind.Circle ? -110f : 110f;
+                            z.zoneRect.anchoredPosition = new Vector2(x, 42f);
+                            z.zoneRect.sizeDelta = new Vector2(112f, 76f);
+                        }
+                    }
+                }
+                if (p07Demo.statusText != null)
+                {
+                    Undo.RecordObject(p07Demo.statusText, "Style P07 StatusText");
+                    p07Demo.statusText.color = new Color(0.10f, 0.12f, 0.16f, 1f);
+                    p07Demo.statusText.rectTransform.anchoredPosition = new Vector2(0f, -84f);
+                    EditorUtility.SetDirty(p07Demo.statusText);
+                }
+                EditorUtility.SetDirty(p07Demo);
+            }
+
+            // 6. P08 Fluid Slime（初期サイズ1.4倍設定）
+            PresentationSlimeDemo p08Demo = controller.GetComponentInChildren<PresentationSlimeDemo>(true);
+            if (p08Demo != null)
+            {
+                Undo.RecordObject(p08Demo, "Configure P08 Slime Radius Multiplier");
+                p08Demo.demoRadiusMultiplier = 1.4f;
+                EditorUtility.SetDirty(p08Demo);
+            }
+
+            EditorUtility.SetDirty(controller);
+            EditorSceneManager.MarkSceneDirty(activeScene);
+            Undo.CollapseUndoOperations(undoGroup);
+
+            Debug.Log("[PresentationSceneSetupEditor] Apply Runtime Fixes が完了しました（既存11ページのSprite割当・配置はすべて保持）。Ctrl+S でシーンを保存してください。");
+        }
+
+        private static void UpdateNavButtonLabel(Transform buttonTf, string newText)
+        {
+            if (buttonTf == null) return;
+            TMP_Text label = buttonTf.GetComponentInChildren<TMP_Text>(true);
+            if (label == null) return;
+            Undo.RecordObject(label, $"Update Nav Label {newText}");
+            label.richText = false;
+            label.text = newText;
+            label.fontSize = 14f;
+            EditorUtility.SetDirty(label);
+        }
+
+        private static void RemovePersistentListenersByTargetType<T>(UnityEvent unityEvent) where T : UnityEngine.Object
+        {
+            if (unityEvent == null) return;
+            for (int i = unityEvent.GetPersistentEventCount() - 1; i >= 0; i--)
+            {
+                if (unityEvent.GetPersistentTarget(i) is T)
+                {
+                    UnityEventTools.RemovePersistentListener(unityEvent, i);
+                }
+            }
+        }
+
+        private static void SetObjectPropIfExists(SerializedObject so, string propName, UnityEngine.Object value)
+        {
+            SerializedProperty prop = so.FindProperty(propName);
+            if (prop != null) prop.objectReferenceValue = value;
+        }
 
         [MenuItem("Tools/Kalmia/Presentation/Setup Presentation In KIS DEV")]
         public static void SetupPresentationInCurrentScene()
@@ -1037,21 +1340,26 @@ namespace Kalmia.Presentation.Editor
             Rect prevArea = PngRectToFrame(80f, 1060f, 260f, 1140f);
             GameObject prevGo = CreatePanelWithLabel(
                 "Previous", navRoot.transform, prevArea.center, prevArea.size,
-                new Color(0.16f, 0.22f, 0.30f, 0.88f), "◀ PREV", 11f, font);
+                new Color(0.16f, 0.22f, 0.30f, 0.88f), "<", 14f, font);
+            TMP_Text prevLbl = prevGo.GetComponentInChildren<TMP_Text>(true);
+            if (prevLbl != null) prevLbl.richText = false;
             prevRect = prevGo.GetComponent<RectTransform>();
 
             // Next: x=1340~1520, y=1060~1140
             Rect nextArea = PngRectToFrame(1340f, 1060f, 1520f, 1140f);
             GameObject nextGo = CreatePanelWithLabel(
                 "Next", navRoot.transform, nextArea.center, nextArea.size,
-                new Color(0.16f, 0.22f, 0.30f, 0.88f), "NEXT ▶", 11f, font);
+                new Color(0.16f, 0.22f, 0.30f, 0.88f), ">", 14f, font);
+            TMP_Text nextLbl = nextGo.GetComponentInChildren<TMP_Text>(true);
+            if (nextLbl != null) nextLbl.richText = false;
             nextRect = nextGo.GetComponent<RectTransform>();
 
-            // PageNumber: 中間
+            // PageNumber: 中間（白背景で読める黒系）
             Rect counterArea = PngRectToFrame(600f, 1060f, 1000f, 1140f);
             pageCounter = CreateTmpText(
                 "PageNumber", navRoot.transform, counterArea.center, counterArea.size,
-                "1 / 11", 12f, TextAlignmentOptions.Center, font, new Color(0.88f, 0.92f, 0.98f));
+                "1 / 11", 12f, TextAlignmentOptions.Center, font, new Color(0.10f, 0.12f, 0.16f, 1f));
+            pageCounter.richText = false;
         }
 
         private static void RegisterLaunchShortcut(CommonAppLauncher presentationLauncher)

@@ -173,6 +173,8 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
     [SerializeField] private bool startExpanded = false;
     [Tooltip("評価UIが存在しない環境でのショートカット有効設定（評価UIが存在する場合はその設定に同期）。")]
     [SerializeField] private bool enableMethodHotkeys = true;
+    [Tooltip("ONにすると評価コントローラ/評価UIを自動検索せず、自身のringLayout/ringControllerを直接切り替えます（Presentation P10用）。")]
+    [SerializeField] private bool standaloneWithoutEvaluation = false;
 
     private static readonly Color ActiveButtonColor = new Color(0.18f, 0.54f, 0.78f, 0.96f);
     private static readonly Color InactiveButtonColor = new Color(0.22f, 0.26f, 0.34f, 0.92f);
@@ -930,10 +932,18 @@ public class KanaTextInputModeSwitcherView : MonoBehaviour
             keyboardPresenter = ringController.KeyboardPresenter;
         if (keyboardPresenter == null)
             keyboardPresenter = FindObjectOfType<KanaKeyboardPresenter>(true);
-        if (evaluationController == null)
-            evaluationController = FindObjectOfType<KanaTextInputEvaluationController>(true);
-        if (evaluationView == null)
-            evaluationView = FindObjectOfType<KanaTextInputEvaluationView>(true);
+        if (!standaloneWithoutEvaluation)
+        {
+            if (evaluationController == null)
+                evaluationController = FindObjectOfType<KanaTextInputEvaluationController>(true);
+            if (evaluationView == null)
+                evaluationView = FindObjectOfType<KanaTextInputEvaluationView>(true);
+        }
+        else
+        {
+            evaluationController = null;
+            evaluationView = null;
+        }
         if (kisInputAdapter == null)
             kisInputAdapter = GetComponent<KanaEvaluationKISInputAdapter>();
         if (kisInputAdapter == null)

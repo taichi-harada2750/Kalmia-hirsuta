@@ -73,9 +73,9 @@ Material:
     - _OcclusionStrength: 1
     - _OutlineWidth: 0.1
     - _Parallax: 0.02
-    - _RadiusA: 10
-    - _RadiusB: 10
-    - _SminFactor: 0.01
+    - _RadiusA: 14
+    - _RadiusB: 14
+    - _SminFactor: 0.010000016
     - _SmoothnessTextureChannel: 0
     - _SpecularHighlights: 1
     - _SrcBlend: 1
@@ -83,8 +83,8 @@ Material:
     - _ZWrite: 1
     m_Colors:
     - _Color: {r: 0, g: 0.64312774, b: 0.8301887, a: 1}
-    - _CoreA: {r: 130.18745, g: 3.1283708, b: 27.904783, a: 0}
-    - _CoreB: {r: 0.0009074211, g: -0.0044800043, b: 27.902632, a: 0}
+    - _CoreA: {r: 137.1734, g: -76.036995, b: 27.900326, a: 0}
+    - _CoreB: {r: 52.946117, g: -34.079567, b: 27.900051, a: 0}
     - _EmissionColor: {r: 0, g: 0, b: 0, a: 1}
     - _OutlineColor: {r: 0.09999997, g: 0.5, b: 0.6, a: 1}
   m_BuildTextureStacks: []

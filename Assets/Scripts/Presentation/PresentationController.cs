@@ -52,6 +52,10 @@ namespace Kalmia.Presentation
         public float cooldown = 0.35f;
         [Tooltip("右手（およびマウス）のGrabのみでナビ送りするページ番号（0始まり。既定はP01=0）")]
         public int[] rightHandOnlyPages = { 0 };
+        [Tooltip("ナビボタンのヒット判定に足す余白（Canvasローカル単位）")]
+        public float navHitPadding = 12f;
+        [Tooltip("ONにするとナビ判定が拒否された理由をConsoleへ出力します")]
+        public bool enableNavigationDiagnosticLogs = false;
 
         private int currentPageIndex = -1;
         private float lastNavigationUnscaledTime = -999f;
@@ -363,31 +367,50 @@ namespace Kalmia.Presentation
 
             // 文字盤表示中などUIロック中は身体ナビ無効
             if (UIInteractionLock.IsLocked)
+            {
+                LogNavDiag($"Grab ignored (UIInteractionLock.IsLocked, hand={data.hand}, page={currentPageIndex})");
                 return;
+            }
 
             if (!data.isTracked)
+            {
+                LogNavDiag($"Grab ignored (untracked, hand={data.hand}, page={currentPageIndex})");
                 return;
+            }
 
-            // P01など左手リング回転ページは左手をナビに使わない
+            // P01など左手リング回転ページは左手をナビに使わない（右手・マウスのみ許可）
             if (data.hand == KISHand.Left && IsRightHandOnlyPage(currentPageIndex))
+            {
+                LogNavDiag($"Grab ignored (left hand excluded on page={currentPageIndex})");
                 return;
+            }
 
             if (!handNavStates.TryGetValue(data.hand, out HandNavState navState))
                 return;
 
-            // 起動時・追跡復帰時に既に握っていた場合、または同一Grabでの再発火を防止
+            // KISManager.Update() が PresentationController.Update() より先に走った場合でも、
+            // 直前に未追跡→新規Grabでなければ、ここでarming状態を確認する
             if (!navState.armedForGrab || navState.consumedCurrentGrab)
+            {
+                LogNavDiag($"Grab ignored (armed={navState.armedForGrab}, consumed={navState.consumedCurrentGrab}, hand={data.hand}, page={currentPageIndex})");
                 return;
+            }
 
             // 共通クールダウン（unscaledTime）
             if (Time.unscaledTime - lastNavigationUnscaledTime < cooldown)
+            {
+                LogNavDiag($"Grab ignored (cooldown, hand={data.hand}, page={currentPageIndex})");
                 return;
+            }
 
-            bool hitNext = IsWorldPositionInRect(data.position, nextRect);
-            bool hitPrev = !hitNext && IsWorldPositionInRect(data.position, previousRect);
+            bool hitNext = IsWorldPositionInRect(data.position, nextRect, navHitPadding);
+            bool hitPrev = !hitNext && IsWorldPositionInRect(data.position, previousRect, navHitPadding);
 
             if (!hitNext && !hitPrev)
+            {
+                LogNavDiag($"Grab ignored (outside nav rects, hand={data.hand}, pos={data.position}, page={currentPageIndex})");
                 return;
+            }
 
             navState.consumedCurrentGrab = true;
             navState.armedForGrab = false;
@@ -397,6 +420,12 @@ namespace Kalmia.Presentation
                 NextPage();
             else
                 PreviousPage();
+        }
+
+        private void LogNavDiag(string message)
+        {
+            if (enableNavigationDiagnosticLogs)
+                Debug.Log($"[PresentationNav] {message}", this);
         }
 
         private void HandleReleaseWithHand(HandData data)
@@ -426,15 +455,24 @@ namespace Kalmia.Presentation
             return false;
         }
 
-        private bool IsWorldPositionInRect(Vector3 worldPosition, RectTransform targetRect)
+        private bool IsWorldPositionInRect(Vector3 worldPosition, RectTransform targetRect, float padding = 0f)
         {
             if (targetRect == null || !targetRect.gameObject.activeInHierarchy)
                 return false;
 
+            Rect expandedRect = targetRect.rect;
+            if (padding > 0f)
+            {
+                expandedRect.xMin -= padding;
+                expandedRect.xMax += padding;
+                expandedRect.yMin -= padding;
+                expandedRect.yMax += padding;
+            }
+
             if (slideCanvas == null || slideCanvas.renderMode == RenderMode.WorldSpace)
             {
                 Vector3 local = targetRect.InverseTransformPoint(worldPosition);
-                return targetRect.rect.Contains(new Vector2(local.x, local.y));
+                return expandedRect.Contains(new Vector2(local.x, local.y));
             }
 
             Camera cam = slideCanvas.worldCamera != null ? slideCanvas.worldCamera : Camera.main;
@@ -444,7 +482,7 @@ namespace Kalmia.Presentation
             Vector2 screenPos = cam.WorldToScreenPoint(worldPosition);
             Camera eventCam = slideCanvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : cam;
             return RectTransformUtility.ScreenPointToLocalPointInRectangle(targetRect, screenPos, eventCam, out Vector2 localPoint)
-                && targetRect.rect.Contains(localPoint);
+                && expandedRect.Contains(localPoint);
         }
 
         private void DeactivateAllPageObjects()
@@ -493,22 +531,64 @@ namespace Kalmia.Presentation
 
         private void SubscribeEvents()
         {
-            if (subscribed || kisAdapter == null)
+            if (subscribed)
                 return;
 
-            kisAdapter.OnGrabDetectedWithHand += HandleGrabWithHand;
-            kisAdapter.OnReleaseDetectedWithHand += HandleReleaseWithHand;
-            subscribed = true;
+            if (kisAdapter != null)
+            {
+                kisAdapter.OnGrabDetectedWithHand += HandleGrabWithHand;
+                kisAdapter.OnReleaseDetectedWithHand += HandleReleaseWithHand;
+            }
+            if (kisManager != null)
+            {
+                kisManager.OnHandStateUpdated += HandleHandStateUpdated;
+            }
+            subscribed = kisAdapter != null || kisManager != null;
         }
 
         private void UnsubscribeEvents()
         {
-            if (!subscribed || kisAdapter == null)
+            if (!subscribed)
                 return;
 
-            kisAdapter.OnGrabDetectedWithHand -= HandleGrabWithHand;
-            kisAdapter.OnReleaseDetectedWithHand -= HandleReleaseWithHand;
+            if (kisAdapter != null)
+            {
+                kisAdapter.OnGrabDetectedWithHand -= HandleGrabWithHand;
+                kisAdapter.OnReleaseDetectedWithHand -= HandleReleaseWithHand;
+            }
+            if (kisManager != null)
+            {
+                kisManager.OnHandStateUpdated -= HandleHandStateUpdated;
+            }
             subscribed = false;
+        }
+
+        private void HandleHandStateUpdated(KISHandState state)
+        {
+            if (!handNavStates.TryGetValue(state.hand, out HandNavState navState))
+                return;
+
+            if (!state.isTracked)
+            {
+                navState.wasTracked = false;
+                navState.armedForGrab = false;
+                navState.consumedCurrentGrab = false;
+                return;
+            }
+
+            if (!navState.wasTracked)
+            {
+                navState.wasTracked = true;
+                navState.armedForGrab = !state.isGrabbing;
+                navState.consumedCurrentGrab = state.isGrabbing;
+                return;
+            }
+
+            if (!state.isGrabbing)
+            {
+                navState.armedForGrab = true;
+                navState.consumedCurrentGrab = false;
+            }
         }
 
         private void ResolveReferences()
